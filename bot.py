@@ -1,7 +1,6 @@
 import os, sqlite3, asyncio
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, ReplyKeyboardMarkup, KeyboardButton, LabeledPrice
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes, MessageHandler, filters, PreCheckoutQueryHandler
-from telegram.constants import ParseMode
 
 TOKEN = os.getenv("TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "9137351243"))
@@ -19,6 +18,7 @@ cur = conn.cursor()
 cur.execute("CREATE TABLE IF NOT EXISTS links (id INTEGER PRIMARY KEY AUTOINCREMENT, link TEXT, title TEXT)")
 cur.execute("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, first_seen TEXT, last_seen TEXT, start_count INTEGER DEFAULT 0)")
 cur.execute("CREATE TABLE IF NOT EXISTS premium (user_id INTEGER PRIMARY KEY, username TEXT, bought_at TEXT)")
+cur.execute("CREATE TABLE IF NOT EXISTS ads (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, url TEXT)")
 conn.commit()
 
 INITIAL_LINKS = [
@@ -48,6 +48,11 @@ def is_premium(user_id):
         return True
     cur.execute("SELECT user_id FROM premium WHERE user_id=?", (user_id,))
     return cur.fetchone() is not None
+
+def get_ad():
+    cur.execute("SELECT text, url FROM ads ORDER BY id DESC LIMIT 1")
+    row = cur.fetchone()
+    return row if row else None
 
 def track_user(user):
     from datetime import datetime
@@ -98,6 +103,10 @@ def make_keyboard(page, admin=False):
         nav.append(InlineKeyboardButton("Berikutnya ➡️", callback_data=f"page_{page+1}"))
     rows.append(nav)
     rows.append([InlineKeyboardButton("🌐 Kunjungi Website", url=WEBSITE)])
+    ad = get_ad()
+    if ad:
+        ad_text, ad_url = ad
+        rows.append([InlineKeyboardButton(f"📢 {ad_text}", url=ad_url)])
     return InlineKeyboardMarkup(rows)
 
 async def is_joined(user_id, context):
@@ -138,19 +147,21 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("📂 Lihat Daftar Link", callback_data="page_1")]
     ])
     if not is_premium(update.effective_user.id):
-        kb_inline.add = None
         rows = kb_inline.inline_keyboard
         rows.append([InlineKeyboardButton("⭐ Beli Premium - 1 Stars", callback_data="buy_premium")])
+        kb_inline = InlineKeyboardMarkup(rows)
+    ad = get_ad()
+    if ad:
+        rows = kb_inline.inline_keyboard
+        rows.append([InlineKeyboardButton(f"📢 {ad[0]}", url=ad[1])])
         kb_inline = InlineKeyboardMarkup(rows)
     kb_bawah = ReplyKeyboardMarkup([
         [KeyboardButton("📂 Daftar Link"), KeyboardButton("🌐 Website")],
         [KeyboardButton("⭐ Premium"), KeyboardButton("❓ Bantuan")]
     ], resize_keyboard=True, one_time_keyboard=False)
     status = "Premium ⭐" if is_premium(update.effective_user.id) else "Gratis"
-    m = await update.message.reply_text(
-        f"Selamat datang.\n\nStatus kamu: {status}\n\nSilakan pilih menu di bawah ini:",
-        reply_markup=kb_inline
-    )
+    ad_text = f"\n\n📢 Sponsor: {ad[0]}" if ad else ""
+    m = await update.message.reply_text(f"Selamat datang.\n\nStatus kamu: {status}{ad_text}\n\nSilakan pilih menu di bawah ini:", reply_markup=kb_inline)
     await update.message.reply_text("Pilih menu:", reply_markup=kb_bawah)
     schedule_delete(m)
 
@@ -219,22 +230,129 @@ async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     active_today = cur.fetchone()[0]
     cur.execute("SELECT username, first_name, last_seen, start_count FROM users ORDER BY last_seen DESC LIMIT 10")
     recent = cur.fetchall()
-    text = f"📊 Statistik Bot Excellent Area\n\n"
+    ad = get_ad()
+    text = "📊 Statistik Bot Excellent Area\n\n"
     text += f"• Total User: {total_users}\n"
     text += f"• User Aktif Hari Ini: {active_today}\n"
     text += f"• Total Premium: {total_premium} ⭐\n"
-    text += f"• Total Link: {total_links}\n\n"
+    text += f"• Total Link: {total_links}\n"
+    text += f"• Iklan Aktif: {ad[0] if ad else '-'}\n\n"
     text += "10 User Terakhir:\n"
     for uname, fname, last, cnt in recent:
         text += f"- @{uname or '-'} ({fname}) - {last} - {cnt}x start\n"
     m = await update.message.reply_text(text)
     schedule_delete(m, 60)
 
+async def id_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    track_user(update.effective_user)
+    schedule_delete(update.message, 3)
+    target = update.effective_user
+    if update.message.reply_to_message and update.message.reply_to_message.from_user:
+        target = update.message.reply_to_message.from_user
+    elif context.args:
+        if not is_admin(update.effective_user.id):
+            m = await update.message.reply_text("Maaf, hanya owner yang bisa cek ID orang lain pake angka.")
+            schedule_delete(m)
+            return
+        try:
+            target_id = int(context.args[0])
+            cur.execute("SELECT user_id, username, first_name, first_seen, last_seen, start_count FROM users WHERE user_id=?", (target_id,))
+            row = cur.fetchone()
+            if row:
+                premium = "⭐ Premium" if is_premium(target_id) else "Gratis"
+                joined = await is_joined(target_id, context)
+                text = f"👤 Info User\n\nID: {row[0]}\nUsername: @{row[1] or '-'}\nNama: {row[2]}\nStatus: {premium}\nJoin Channel: {'Ya' if joined else 'Tidak'}\nPertama kali: {row[3]}\nTerakhir aktif: {row[4]}\nTotal /start: {row[5]}x"
+                m = await update.message.reply_text(text)
+                schedule_delete(m, 30)
+                return
+            else:
+                m = await update.message.reply_text("User itu belum pernah /start bot ini.")
+                schedule_delete(m)
+                return
+        except:
+            m = await update.message.reply_text("Format salah. Contoh: /id 9137351243")
+            schedule_delete(m)
+            return
+    premium = "⭐ Premium" if is_premium(target.id) else "Gratis"
+    joined = await is_joined(target.id, context)
+    text = f"👤 Info User\n\nID: {target.id}\nUsername: @{target.username or '-'}\nNama: {target.first_name}\nStatus: {premium}\nJoin Channel: {'Ya' if joined else 'Tidak'}"
+    m = await update.message.reply_text(text)
+    schedule_delete(m, 30)
+
+async def myinfo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await id_cmd(update, context)
+
+async def setad_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    schedule_delete(update.message, 3)
+    if not is_admin(update.effective_user.id):
+        m = await update.message.reply_text("Maaf, hanya owner yang bisa pasang iklan.")
+        schedule_delete(m)
+        return
+    if not context.args:
+        m = await update.message.reply_text("Format salah.\n\nContoh: /setad Jasa Top Up|https://t.me/contoh")
+        schedule_delete(m)
+        return
+    full = " ".join(context.args)
+    if "|" not in full:
+        m = await update.message.reply_text("Harus pake | sebagai pemisah.\n\nContoh: /setad Jasa Top Up|https://t.me/contoh")
+        schedule_delete(m)
+        return
+    ad_text, ad_url = [x.strip() for x in full.split("|", 1)]
+    cur.execute("DELETE FROM ads")
+    cur.execute("INSERT INTO ads (text, url) VALUES (?, ?)", (ad_text, ad_url))
+    conn.commit()
+    m = await update.message.reply_text(f"Iklan berhasil dipasang.\n\n📢 {ad_text}\n{ad_url}")
+    schedule_delete(m)
+
+async def delad_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    schedule_delete(update.message, 3)
+    if not is_admin(update.effective_user.id):
+        m = await update.message.reply_text("Maaf, hanya owner yang bisa hapus iklan.")
+        schedule_delete(m)
+        return
+    cur.execute("DELETE FROM ads")
+    conn.commit()
+    m = await update.message.reply_text("Iklan berhasil dihapus.")
+    schedule_delete(m)
+
+async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    schedule_delete(update.message, 3)
+    if not is_admin(update.effective_user.id):
+        m = await update.message.reply_text("Maaf, hanya owner yang bisa broadcast.")
+        schedule_delete(m)
+        return
+    if not context.args:
+        m = await update.message.reply_text("Format salah.\n\nContoh: /broadcast Halo semua, ada Asupan baru!")
+        schedule_delete(m)
+        return
+    text = " ".join(context.args)
+    cur.execute("SELECT user_id FROM users")
+    users = [r[0] for r in cur.fetchall()]
+    if not users:
+        m = await update.message.reply_text("Belum ada user yang terdaftar.")
+        schedule_delete(m)
+        return
+    sent = 0
+    failed = 0
+    status = await update.message.reply_text(f"Broadcast dimulai ke {len(users)} user...")
+    for uid in users:
+        try:
+            await context.bot.send_message(chat_id=uid, text=text)
+            sent += 1
+        except:
+            failed += 1
+        await asyncio.sleep(0.05)
+    await status.edit_text(f"Broadcast selesai.\n\nBerhasil: {sent}\nGagal: {failed}")
+
 async def website_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await force_join(update, context):
         return
     schedule_delete(update.message, 3)
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("🌐 Buka Website", url=WEBSITE)]])
+    ad = get_ad()
+    if ad:
+        kb.inline_keyboard.append([InlineKeyboardButton(f"📢 {ad[0]}", url=ad[1])])
+        kb = InlineKeyboardMarkup(kb.inline_keyboard)
     m = await update.message.reply_text("Silakan kunjungi website resmi kami:", reply_markup=kb)
     schedule_delete(m)
 
@@ -287,7 +405,6 @@ async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     text = update.message.text
     schedule_delete(update.message, 3)
-
     if text == "📂 Daftar Link":
         if not get_page(1):
             m = await update.message.reply_text("Belum ada link yang tersimpan.")
@@ -296,12 +413,14 @@ async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         admin = is_admin(update.effective_user.id)
         m = await update.message.reply_text("Daftar Link Tersimpan:", reply_markup=make_keyboard(1, admin))
         schedule_delete(m, 30)
-
     elif text == "🌐 Website":
         kb = InlineKeyboardMarkup([[InlineKeyboardButton("🌐 Buka Website", url=WEBSITE)]])
+        ad = get_ad()
+        if ad:
+            kb.inline_keyboard.append([InlineKeyboardButton(f"📢 {ad[0]}", url=ad[1])])
+            kb = InlineKeyboardMarkup(kb.inline_keyboard)
         m = await update.message.reply_text("Silakan kunjungi website resmi kami:", reply_markup=kb)
         schedule_delete(m)
-
     elif text == "⭐ Premium":
         if is_premium(update.effective_user.id):
             m = await update.message.reply_text("Kamu sudah Premium ⭐")
@@ -310,9 +429,8 @@ async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             kb = InlineKeyboardMarkup([[InlineKeyboardButton("⭐ Beli Premium - 1 Stars", callback_data="buy_premium")]])
             m = await update.message.reply_text("Premium hanya 1 Stars ⭐\n\nSekali bayar, selamanya premium, nggak perlu join channel.", reply_markup=kb)
             schedule_delete(m)
-
     elif text == "❓ Bantuan":
-        m = await update.message.reply_text("Bantuan:\n\n• 📂 Daftar Link - Melihat semua link\n• 🌐 Website - Membuka website\n• ⭐ Premium - Beli premium 1 Stars\n• /stats - Lihat statistik (khusus owner)")
+        m = await update.message.reply_text("Bantuan:\n\n• 📂 Daftar Link - Melihat semua link\n• 🌐 Website - Membuka website\n• ⭐ Premium - Beli premium 1 Stars\n• /id - Cek ID kamu\n• /myinfo - Info kamu\n• /stats - Statistik (khusus owner)\n• /setad - Pasang iklan (khusus owner)\n• /broadcast - Kirim iklan ke semua user (khusus owner)")
         schedule_delete(m)
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -376,6 +494,12 @@ def main():
     app.add_handler(CommandHandler("website", website_cmd))
     app.add_handler(CommandHandler("premium", premium_cmd))
     app.add_handler(CommandHandler("stats", stats_cmd))
+    app.add_handler(CommandHandler("id", id_cmd))
+    app.add_handler(CommandHandler("myinfo", myinfo_cmd))
+    app.add_handler(CommandHandler("userinfo", id_cmd))
+    app.add_handler(CommandHandler("setad", setad_cmd))
+    app.add_handler(CommandHandler("delad", delad_cmd))
+    app.add_handler(CommandHandler("broadcast", broadcast_cmd))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_handler(PreCheckoutQueryHandler(precheckout_callback))
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, successful_payment))
