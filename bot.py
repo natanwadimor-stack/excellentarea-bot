@@ -1,6 +1,6 @@
 import os, sqlite3, asyncio
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, ReplyKeyboardMarkup, KeyboardButton
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes, MessageHandler, filters
 
 TOKEN = os.getenv("TOKEN")
 CHANNEL = "@excellentareainpo"
@@ -14,6 +14,25 @@ conn = sqlite3.connect(DB_PATH, check_same_thread=False)
 cur = conn.cursor()
 cur.execute("CREATE TABLE IF NOT EXISTS links (id INTEGER PRIMARY KEY AUTOINCREMENT, link TEXT, title TEXT)")
 conn.commit()
+
+INITIAL_LINKS = [
+    ("https://uc-share.com/s/7612c7c7c54f4?la=id", "Asupan 1"),
+    ("https://uc-share.com/s/0a8b9b92e3534?la=id", "Asupan 2"),
+    ("https://uc-share.com/s/3921cc2794634?la=id", "Asupan 3"),
+    ("https://uc-share.com/s/619f19d5fe5d4?la=id", "Asupan 4"),
+    ("https://uc-share.com/s/79d7451b7b864?la=id", "Asupan 5"),
+    ("https://uc-share.com/s/b40a433c37684?la=id", "Asupan 6"),
+    ("https://uc-share.com/s/8415890dc3354?la=id", "Asupan 7"),
+    ("https://uc-share.com/s/cb97fc9e33e34?la=id", "Asupan 8"),
+    ("https://uc-share.com/s/9e8a99fe31cb4?la=id", "Asupan 9"),
+    ("https://uc-share.com/s/faa0edbd3b2f4?la=id", "Asupan 10"),
+]
+
+cur.execute("SELECT COUNT(*) FROM links")
+if cur.fetchone()[0] == 0:
+    cur.executemany("INSERT INTO links (link, title) VALUES (?, ?)", INITIAL_LINKS)
+    conn.commit()
+    print("10 link awal berhasil dimasukkan.")
 
 async def auto_delete(message, delay=AUTO_DELETE_DELAY):
     await asyncio.sleep(delay)
@@ -80,19 +99,19 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await force_join(update, context):
         return
     schedule_delete(update.message, 3)
-    kb = InlineKeyboardMarkup([
+    kb_inline = InlineKeyboardMarkup([
         [InlineKeyboardButton("🌐 Kunjungi Website", url=WEBSITE)],
         [InlineKeyboardButton("📂 Lihat Daftar Link", callback_data="page_1")]
     ])
+    kb_bawah = ReplyKeyboardMarkup([
+        [KeyboardButton("📂 Daftar Link"), KeyboardButton("🌐 Website")],
+        [KeyboardButton("➕ Tambah Link"), KeyboardButton("❓ Bantuan")]
+    ], resize_keyboard=True, one_time_keyboard=False)
     m = await update.message.reply_text(
-        "Selamat datang.\n\n"
-        "Gunakan perintah berikut:\n"
-        "/add <link> [judul] - Menyimpan link baru\n"
-        "/list [halaman] - Melihat daftar link\n"
-        "/website - Membuka website resmi\n"
-        "/del <id> - Menghapus link berdasarkan ID",
-        reply_markup=kb
+        "Selamat datang.\n\nSilakan pilih menu di bawah ini:",
+        reply_markup=kb_inline
     )
+    await update.message.reply_text("Pilih menu:", reply_markup=kb_bawah)
     schedule_delete(m)
 
 async def website_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -108,14 +127,19 @@ async def add_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     schedule_delete(update.message, 3)
     if not context.args:
-        m = await update.message.reply_text("Format tidak valid.\n\nContoh: /add https://contoh.com Judul Link")
+        m = await update.message.reply_text("Format tidak valid.\n\nContoh: /add https://contoh.com")
         schedule_delete(m)
         return
     link = context.args[0]
-    title = " ".join(context.args[1:]) if len(context.args) > 1 else link
+    if len(context.args) > 1:
+        title = " ".join(context.args[1:])
+    else:
+        cur.execute("SELECT COUNT(*) FROM links")
+        total = cur.fetchone()[0]
+        title = f"Asupan {total + 1}"
     cur.execute("INSERT INTO links (link, title) VALUES (?, ?)", (link, title))
     conn.commit()
-    m = await update.message.reply_text(f"Link berhasil disimpan.\n\n{link}")
+    m = await update.message.reply_text(f"Link berhasil disimpan.\n\n{title}\n{link}")
     schedule_delete(m)
 
 async def list_links(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -134,6 +158,33 @@ async def list_links(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     m = await update.message.reply_text("Daftar Link Tersimpan:", reply_markup=make_keyboard(page))
     schedule_delete(m, 30)
+
+async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await force_join(update, context):
+        return
+    text = update.message.text
+    schedule_delete(update.message, 3)
+
+    if text == "📂 Daftar Link":
+        if not get_page(1):
+            m = await update.message.reply_text("Belum ada link yang tersimpan.")
+            schedule_delete(m)
+            return
+        m = await update.message.reply_text("Daftar Link Tersimpan:", reply_markup=make_keyboard(1))
+        schedule_delete(m, 30)
+
+    elif text == "🌐 Website":
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🌐 Buka Website", url=WEBSITE)]])
+        m = await update.message.reply_text("Silakan kunjungi website resmi kami:", reply_markup=kb)
+        schedule_delete(m)
+
+    elif text == "➕ Tambah Link":
+        m = await update.message.reply_text("Untuk menambah link, kirim perintah:\n\n/add <link> [judul]\n\nContoh: /add https://contoh.com\n\nJika judul tidak diisi, bot akan otomatis memberi judul Asupan 1, Asupan 2, dan seterusnya.")
+        schedule_delete(m)
+
+    elif text == "❓ Bantuan":
+        m = await update.message.reply_text("Bantuan:\n\n• 📂 Daftar Link - Melihat semua link\n• 🌐 Website - Membuka website\n• ➕ Tambah Link - Menambah link baru")
+        schedule_delete(m)
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -182,6 +233,7 @@ def main():
     app.add_handler(CommandHandler("del", del_link))
     app.add_handler(CommandHandler("website", website_cmd))
     app.add_handler(CallbackQueryHandler(button_handler))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_button))
     print("Bot berjalan...")
     app.run_polling()
 
