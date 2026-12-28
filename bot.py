@@ -6,6 +6,7 @@ TOKEN = os.getenv("TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "9137351243"))
 CHANNEL = "@excellentareainpo"
 WEBSITE = "https://excellentarea.vercel.app"
+OWNER_URL = "https://t.me/natanexc"
 PER_PAGE = 5
 AUTO_DELETE_DELAY = 10
 PREMIUM_PRICE = 1
@@ -32,13 +33,23 @@ INITIAL_LINKS = [
     ("https://uc-share.com/s/cb97fc9e33e34?la=id", "Asupan 8"),
     ("https://uc-share.com/s/9e8a99fe31cb4?la=id", "Asupan 9"),
     ("https://uc-share.com/s/faa0edbd3b2f4?la=id", "Asupan 10"),
+    ("https://uc-share.com/s/cb6ea6b865b64?la=id", "Asupan 11"),
+    ("https://uc-share.com/s/17f4448af9424?la=id", "Asupan 12"),
+    ("https://uc-share.com/s/7e4c7b272fe34?la=id", "Asupan 13"),
+    ("https://uc-share.com/s/d0d2da505c4f4?la=id", "Asupan 14"),
+    ("https://uc-share.com/s/5a80f95d2c484?la=id", "Asupan 15"),
+    ("https://uc-share.com/s/1507630c25cc4?la=id", "Asupan 16"),
+    ("https://uc-share.com/s/20b5979aa7254?la=id", "Asupan 17"),
+    ("https://uc-share.com/s/86c5ac306c564?la=id", "Asupan 18"),
+    ("https://uc-share.com/s/aa6b8acb2a0e4?la=id", "Asupan 19"),
+    ("https://uc-share.com/s/ef34c39834c64?la=id", "Asupan 20"),
 ]
 
 cur.execute("SELECT COUNT(*) FROM links")
 if cur.fetchone()[0] == 0:
     cur.executemany("INSERT INTO links (link, title) VALUES (?, ?)", INITIAL_LINKS)
     conn.commit()
-    print("10 link awal berhasil dimasukkan.")
+    print("20 link awal berhasil dimasukkan.")
 
 def is_admin(user_id):
     return user_id == ADMIN_ID
@@ -103,6 +114,7 @@ def make_keyboard(page, admin=False):
         nav.append(InlineKeyboardButton("Berikutnya ➡️", callback_data=f"page_{page+1}"))
     rows.append(nav)
     rows.append([InlineKeyboardButton("🌐 Kunjungi Website", url=WEBSITE)])
+    rows.append([InlineKeyboardButton("💬 Chat Owner", url=OWNER_URL)])
     ad = get_ad()
     if ad:
         ad_text, ad_url = ad
@@ -124,7 +136,8 @@ async def force_join(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return True
     kb = InlineKeyboardMarkup([
         [InlineKeyboardButton("✅ Bergabung ke Channel", url="https://t.me/excellentareainpo")],
-        [InlineKeyboardButton("⭐ Beli Premium - 1 Stars", callback_data="buy_premium")]
+        [InlineKeyboardButton("⭐ Beli Premium - 1 Stars", callback_data="buy_premium")],
+        [InlineKeyboardButton("💬 Chat Owner", url=OWNER_URL)]
     ])
     msg_text = "Anda harus bergabung ke channel atau beli Premium terlebih dahulu untuk menggunakan bot ini.\n\nPremium hanya 1 Stars, sekali bayar langsung bisa akses tanpa join channel."
     if update.callback_query:
@@ -144,7 +157,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     schedule_delete(update.message, 3)
     kb_inline = InlineKeyboardMarkup([
         [InlineKeyboardButton("🌐 Kunjungi Website", url=WEBSITE)],
-        [InlineKeyboardButton("📂 Lihat Daftar Link", callback_data="page_1")]
+        [InlineKeyboardButton("📂 Lihat Daftar Link", callback_data="page_1")],
+        [InlineKeyboardButton("💬 Chat Owner", url=OWNER_URL)],
+        [InlineKeyboardButton("📢 Endorse / Iklan", url=OWNER_URL)]
     ])
     if not is_premium(update.effective_user.id):
         rows = kb_inline.inline_keyboard
@@ -172,7 +187,10 @@ async def premium_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         m = await update.message.reply_text("Kamu sudah Premium ⭐\n\nKamu bisa akses semua Asupan tanpa join channel.")
         schedule_delete(m)
         return
-    kb = InlineKeyboardMarkup([[InlineKeyboardButton("⭐ Beli Premium - 1 Stars", callback_data="buy_premium")]])
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("⭐ Beli Premium - 1 Stars", callback_data="buy_premium")],
+        [InlineKeyboardButton("💬 Chat Owner", url=OWNER_URL)]
+    ])
     m = await update.message.reply_text("Premium hanya 1 Stars ⭐\n\nKeuntungan Premium:\n• Nggak perlu join channel\n• Bisa langsung buka semua Asupan\n• Sekali bayar, selamanya premium", reply_markup=kb)
     schedule_delete(m)
 
@@ -282,6 +300,14 @@ async def id_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def myinfo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await id_cmd(update, context)
 
+async def endorse_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    track_user(update.effective_user)
+    schedule_delete(update.message, 3)
+    text = "📢 PENAWARAN KERJA SAMA / ENDORSE 📢\n\nHalo, kami membuka layanan promosi untuk channel, bot, website, maupun produk Anda melalui Bot Excellent Area.\n\nBerikut daftar harga resmi kami:\n\n1. PIN DI BOT\n- 1 Hari : Rp 10.000\n- 3 Hari : Rp 25.000\n- 7 Hari : Rp 50.000\n- 30 Hari : Rp 150.000\n\n2. BROADCAST KE SELURUH PENGGUNA\n- 1x Broadcast : Rp 5.000\n- 3x Broadcast : Rp 12.000\n\n3. PAKET KOMBINASI (PIN + BROADCAST)\n- 1 Hari + 1x Broadcast : Rp 15.000\n- 3 Hari + 1x Broadcast : Rp 30.000\n- 7 Hari + 2x Broadcast : Rp 60.000\n\nPembayaran: QRIS, DANA, dan OVO\n\nUntuk pemesanan, silakan hubungi admin kami."
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("💬 Chat Owner", url=OWNER_URL)]])
+    m = await update.message.reply_text(text, reply_markup=kb)
+    schedule_delete(m, 60)
+
 async def setad_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     schedule_delete(update.message, 3)
     if not is_admin(update.effective_user.id):
@@ -348,7 +374,10 @@ async def website_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await force_join(update, context):
         return
     schedule_delete(update.message, 3)
-    kb = InlineKeyboardMarkup([[InlineKeyboardButton("🌐 Buka Website", url=WEBSITE)]])
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🌐 Buka Website", url=WEBSITE)],
+        [InlineKeyboardButton("💬 Chat Owner", url=OWNER_URL)]
+    ])
     ad = get_ad()
     if ad:
         kb.inline_keyboard.append([InlineKeyboardButton(f"📢 {ad[0]}", url=ad[1])])
@@ -378,6 +407,28 @@ async def add_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
     cur.execute("INSERT INTO links (link, title) VALUES (?, ?)", (link, title))
     conn.commit()
     m = await update.message.reply_text(f"Link berhasil disimpan.\n\n{title}\n{link}")
+    schedule_delete(m)
+
+async def addall_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    schedule_delete(update.message, 3)
+    if not is_admin(update.effective_user.id):
+        m = await update.message.reply_text("Maaf, hanya owner.")
+        schedule_delete(m)
+        return
+    if not context.args:
+        m = await update.message.reply_text("Format: /addall link1 link2 link3 ...")
+        schedule_delete(m)
+        return
+    count = 0
+    for link in context.args:
+        if link.startswith("http"):
+            cur.execute("SELECT COUNT(*) FROM links")
+            total = cur.fetchone()[0]
+            title = f"Asupan {total + 1}"
+            cur.execute("INSERT INTO links (link, title) VALUES (?, ?)", (link, title))
+            count += 1
+    conn.commit()
+    m = await update.message.reply_text(f"Berhasil tambah {count} link sekaligus sayang 😍")
     schedule_delete(m)
 
 async def list_links(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -414,7 +465,10 @@ async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         m = await update.message.reply_text("Daftar Link Tersimpan:", reply_markup=make_keyboard(1, admin))
         schedule_delete(m, 30)
     elif text == "🌐 Website":
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🌐 Buka Website", url=WEBSITE)]])
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("🌐 Buka Website", url=WEBSITE)],
+            [InlineKeyboardButton("💬 Chat Owner", url=OWNER_URL)]
+        ])
         ad = get_ad()
         if ad:
             kb.inline_keyboard.append([InlineKeyboardButton(f"📢 {ad[0]}", url=ad[1])])
@@ -426,11 +480,14 @@ async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             m = await update.message.reply_text("Kamu sudah Premium ⭐")
             schedule_delete(m)
         else:
-            kb = InlineKeyboardMarkup([[InlineKeyboardButton("⭐ Beli Premium - 1 Stars", callback_data="buy_premium")]])
+            kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton("⭐ Beli Premium - 1 Stars", callback_data="buy_premium")],
+                [InlineKeyboardButton("💬 Chat Owner", url=OWNER_URL)]
+            ])
             m = await update.message.reply_text("Premium hanya 1 Stars ⭐\n\nSekali bayar, selamanya premium, nggak perlu join channel.", reply_markup=kb)
             schedule_delete(m)
     elif text == "❓ Bantuan":
-        m = await update.message.reply_text("Bantuan:\n\n• 📂 Daftar Link - Melihat semua link\n• 🌐 Website - Membuka website\n• ⭐ Premium - Beli premium 1 Stars\n• /id - Cek ID kamu\n• /myinfo - Info kamu\n• /stats - Statistik (khusus owner)\n• /setad - Pasang iklan (khusus owner)\n• /broadcast - Kirim iklan ke semua user (khusus owner)")
+        m = await update.message.reply_text("Bantuan:\n\n• 📂 Daftar Link - Melihat semua link\n• 🌐 Website - Membuka website\n• ⭐ Premium - Beli premium 1 Stars\n• /id - Cek ID kamu\n• /cekid - Cek ID kamu\n• /myinfo - Info kamu\n• /endorse - Harga endorse\n• /stats - Statistik (khusus owner)\n• /setad - Pasang iklan (khusus owner)\n• /broadcast - Kirim iklan ke semua user (khusus owner)")
         schedule_delete(m)
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -489,14 +546,17 @@ def main():
     app = Application.builder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("add", add_link))
+    app.add_handler(CommandHandler("addall", addall_cmd))
     app.add_handler(CommandHandler("list", list_links))
     app.add_handler(CommandHandler("del", del_link))
     app.add_handler(CommandHandler("website", website_cmd))
     app.add_handler(CommandHandler("premium", premium_cmd))
     app.add_handler(CommandHandler("stats", stats_cmd))
     app.add_handler(CommandHandler("id", id_cmd))
+    app.add_handler(CommandHandler("cekid", id_cmd))
     app.add_handler(CommandHandler("myinfo", myinfo_cmd))
     app.add_handler(CommandHandler("userinfo", id_cmd))
+    app.add_handler(CommandHandler("endorse", endorse_cmd))
     app.add_handler(CommandHandler("setad", setad_cmd))
     app.add_handler(CommandHandler("delad", delad_cmd))
     app.add_handler(CommandHandler("broadcast", broadcast_cmd))
