@@ -347,11 +347,12 @@ async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         m = await update.message.reply_text("Maaf, hanya owner yang bisa broadcast.")
         schedule_delete(m)
         return
-    if not context.args:
+    full_text = update.message.text
+    if len(full_text.split(" ", 1)) < 2:
         m = await update.message.reply_text("Format salah.\n\nContoh: /broadcast Halo semua, ada Asupan baru!")
         schedule_delete(m)
         return
-    text = " ".join(context.args)
+    text = full_text.split(" ", 1)[1].strip()
     cur.execute("SELECT user_id FROM users")
     users = [r[0] for r in cur.fetchall()]
     if not users:
