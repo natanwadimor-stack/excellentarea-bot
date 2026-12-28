@@ -3,6 +3,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, ReplyKe
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes, MessageHandler, filters
 
 TOKEN = os.getenv("TOKEN")
+ADMIN_ID = int(os.getenv("ADMIN_ID", "9137351243"))
 CHANNEL = "@excellentareainpo"
 WEBSITE = "https://excellentarea.vercel.app"
 PER_PAGE = 5
@@ -34,6 +35,9 @@ if cur.fetchone()[0] == 0:
     conn.commit()
     print("10 link awal berhasil dimasukkan.")
 
+def is_admin(user_id):
+    return user_id == ADMIN_ID
+
 async def auto_delete(message, delay=AUTO_DELETE_DELAY):
     await asyncio.sleep(delay)
     try:
@@ -46,7 +50,7 @@ def schedule_delete(message, delay=AUTO_DELETE_DELAY):
 
 def get_page(page):
     offset = (page - 1) * PER_PAGE
-    cur.execute("SELECT id, link, title FROM links ORDER BY id DESC LIMIT ? OFFSET ?", (PER_PAGE, offset))
+    cur.execute("SELECT id, link, title FROM links ORDER BY id ASC LIMIT ? OFFSET ?", (PER_PAGE, offset))
     return cur.fetchall()
 
 def total_pages():
@@ -54,14 +58,17 @@ def total_pages():
     total = cur.fetchone()[0]
     return (total + PER_PAGE - 1) // PER_PAGE or 1
 
-def make_keyboard(page):
+def make_keyboard(page, admin=False):
     rows = []
     for id_, link, title in get_page(page):
         txt = title if title else link[:40] + "..."
-        rows.append([
-            InlineKeyboardButton(f"🔗 {txt}", url=link),
-            InlineKeyboardButton("🗑️ Hapus", callback_data=f"del_{id_}_{page}")
-        ])
+        if admin:
+            rows.append([
+                InlineKeyboardButton(f"🔗 {txt}", url=link),
+                InlineKeyboardButton("🗑️ Hapus", callback_data=f"del_{id_}_{page}")
+            ])
+        else:
+            rows.append([InlineKeyboardButton(f"🔗 {txt}", url=link)])
     nav = []
     if page > 1:
         nav.append(InlineKeyboardButton("⬅️ Sebelumnya", callback_data=f"page_{page-1}"))
@@ -126,6 +133,10 @@ async def add_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await force_join(update, context):
         return
     schedule_delete(update.message, 3)
+    if not is_admin(update.effective_user.id):
+        m = await update.message.reply_text("Maaf, hanya owner yang bisa menambah link.")
+        schedule_delete(m)
+        return
     if not context.args:
         m = await update.message.reply_text("Format tidak valid.\n\nContoh: /add https://contoh.com")
         schedule_delete(m)
@@ -156,7 +167,8 @@ async def list_links(update: Update, context: ContextTypes.DEFAULT_TYPE):
         m = await update.message.reply_text("Belum ada link yang tersimpan.")
         schedule_delete(m)
         return
-    m = await update.message.reply_text("Daftar Link Tersimpan:", reply_markup=make_keyboard(page))
+    admin = is_admin(update.effective_user.id)
+    m = await update.message.reply_text("Daftar Link Tersimpan:", reply_markup=make_keyboard(page, admin))
     schedule_delete(m, 30)
 
 async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -170,7 +182,8 @@ async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             m = await update.message.reply_text("Belum ada link yang tersimpan.")
             schedule_delete(m)
             return
-        m = await update.message.reply_text("Daftar Link Tersimpan:", reply_markup=make_keyboard(1))
+        admin = is_admin(update.effective_user.id)
+        m = await update.message.reply_text("Daftar Link Tersimpan:", reply_markup=make_keyboard(1, admin))
         schedule_delete(m, 30)
 
     elif text == "🌐 Website":
@@ -179,11 +192,15 @@ async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         schedule_delete(m)
 
     elif text == "➕ Tambah Link":
+        if not is_admin(update.effective_user.id):
+            m = await update.message.reply_text("Maaf, hanya owner yang bisa menambah link.")
+            schedule_delete(m)
+            return
         m = await update.message.reply_text("Untuk menambah link, kirim perintah:\n\n/add <link> [judul]\n\nContoh: /add https://contoh.com\n\nJika judul tidak diisi, bot akan otomatis memberi judul Asupan 1, Asupan 2, dan seterusnya.")
         schedule_delete(m)
 
     elif text == "❓ Bantuan":
-        m = await update.message.reply_text("Bantuan:\n\n• 📂 Daftar Link - Melihat semua link\n• 🌐 Website - Membuka website\n• ➕ Tambah Link - Menambah link baru")
+        m = await update.message.reply_text("Bantuan:\n\n• 📂 Daftar Link - Melihat semua link\n• 🌐 Website - Membuka website\n• ➕ Tambah Link - Menambah link baru (khusus owner)")
         schedule_delete(m)
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -194,10 +211,14 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await force_join(update, context):
             return
         page = int(data.split("_")[1])
-        await query.edit_message_text("Daftar Link Tersimpan:", reply_markup=make_keyboard(page))
+        admin = is_admin(update.effective_user.id)
+        await query.edit_message_text("Daftar Link Tersimpan:", reply_markup=make_keyboard(page, admin))
         schedule_delete(query.message, 30)
     elif data.startswith("del_"):
         if not await force_join(update, context):
+            return
+        if not is_admin(update.effective_user.id):
+            await query.answer("Maaf, hanya owner yang bisa menghapus link.", show_alert=True)
             return
         _, link_id, page = data.split("_")
         cur.execute("DELETE FROM links WHERE id=?", (link_id,))
@@ -209,13 +230,18 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not get_page(current_page):
             await query.edit_message_text("Belum ada link yang tersimpan.")
         else:
-            await query.edit_message_text("Daftar Link Tersimpan:", reply_markup=make_keyboard(current_page))
+            admin = is_admin(update.effective_user.id)
+            await query.edit_message_text("Daftar Link Tersimpan:", reply_markup=make_keyboard(current_page, admin))
         schedule_delete(query.message, 30)
 
 async def del_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await force_join(update, context):
         return
     schedule_delete(update.message, 3)
+    if not is_admin(update.effective_user.id):
+        m = await update.message.reply_text("Maaf, hanya owner yang bisa menghapus link.")
+        schedule_delete(m)
+        return
     if not context.args:
         m = await update.message.reply_text("Format tidak valid.\n\nContoh: /del 12")
         schedule_delete(m)
