@@ -21,7 +21,7 @@ let jpmCountHariIni = 0
 let jpmTerakhir = 0
 let welcomeText = ''
 let goodbyeText = ''
-let promoteText = `✨ Selamat Datang di ExcellentArea ✨\n\nHalo kak, selamat bergabung di grup kami!\n\nBuat yang mau update asupan terbaru setiap hari, langsung aja kunjungi website resmi kami:\n\n🌐 https://excellentarea.vercel.app\n\nDi sana update-nya paling cepat, rapi, dan lengkap. Jangan lupa bookmark halamannya ya kak, biar ga ketinggalan update terbaru.\n\nTerima kasih sudah bergabung, enjoy di grup ini! 🙏`
+let promoteText = `✨ Selamat Datang di ExcellentArea ✨\n\nHalo kak,\nselamat bergabung di grup kami!\n\nBuat kakak yang mau update\nasupan terbaru setiap hari,\nlangsung aja kunjungi\nwebsite resmi kami:\n\n🌐 https://excellentarea.vercel.app\n\nDi sana update-nya paling cepat,\nrapi, dan lengkap.\n\nJangan lupa bookmark halamannya ya kak,\nbiar ga ketinggalan update terbaru.\n\nTerima kasih sudah bergabung,\nenjoy di grup ini! 🙏`
 let promoteAktif = true
 const lastPromotePerGrup = {}
 
