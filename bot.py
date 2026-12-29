@@ -23,6 +23,9 @@ cur.execute("CREATE TABLE IF NOT EXISTS links (id INTEGER PRIMARY KEY AUTOINCREM
 cur.execute("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, first_seen TEXT, last_seen TEXT, start_count INTEGER DEFAULT 0)")
 cur.execute("CREATE TABLE IF NOT EXISTS premium (user_id INTEGER PRIMARY KEY, username TEXT, bought_at TEXT)")
 cur.execute("CREATE TABLE IF NOT EXISTS ads (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, url TEXT)")
+cur.execute("CREATE TABLE IF NOT EXISTS jpm_log (user_id INTEGER, tanggal TEXT, jumlah INTEGER DEFAULT 0, PRIMARY KEY(user_id, tanggal))")
+cur.execute("CREATE TABLE IF NOT EXISTS welcome_cfg (id INTEGER PRIMARY KEY, welcome TEXT, goodbye TEXT)")
+cur.execute("CREATE TABLE IF NOT EXISTS promote_cfg (id INTEGER PRIMARY KEY, teks TEXT, aktif INTEGER DEFAULT 1)")
 conn.commit()
 
 INITIAL_LINKS = [
@@ -54,6 +57,18 @@ if cur.fetchone()[0] == 0:
     cur.executemany("INSERT INTO links (link, title) VALUES (?, ?)", INITIAL_LINKS)
     conn.commit()
     print("20 link awal berhasil dimasukkan.")
+
+PROMOTE_DEFAULT = """✨ Selamat Datang di ExcellentArea ✨
+
+Halo kak, selamat bergabung di grup kami!
+
+Buat yang mau update asupan terbaru setiap hari, langsung aja kunjungi website resmi kami:
+
+🌐 https://excellentarea.vercel.app
+
+Di sana update-nya paling cepat, rapi, dan lengkap. Jangan lupa bookmark halamannya ya kak, biar ga ketinggalan update terbaru.
+
+Terima kasih sudah bergabung, enjoy di grup ini! 🙏"""
 
 def is_admin(user_id):
     return user_id == ADMIN_ID
@@ -153,6 +168,20 @@ async def force_join(update: Update, context: ContextTypes.DEFAULT_TYPE):
         schedule_delete(update.message, 3)
         schedule_delete(m)
     return False
+
+def cek_limit_jpm(user_id, limit_harian=5):
+    from datetime import datetime
+    hari_ini = datetime.now().strftime("%Y-%m-%d")
+    cur.execute("SELECT jumlah FROM jpm_log WHERE user_id=? AND tanggal=?", (user_id, hari_ini))
+    row = cur.fetchone()
+    jumlah = row[0] if row else 0
+    return jumlah < limit_harian, jumlah
+
+def tambah_jpm(user_id):
+    from datetime import datetime
+    hari_ini = datetime.now().strftime("%Y-%m-%d")
+    cur.execute("INSERT INTO jpm_log (user_id, tanggal, jumlah) VALUES (?, ?, 1) ON CONFLICT(user_id, tanggal) DO UPDATE SET jumlah=jumlah+1", (user_id, hari_ini))
+    conn.commit()
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     track_user(update.effective_user)
@@ -480,7 +509,6 @@ async def jadibotwa_number(update: Update, context: ContextTypes.DEFAULT_TYPE):
     status = await update.message.reply_text(f"⏳ Lagi bikin QR buat {nomor}...\nTunggu sebentar ya.")
     try:
         async with httpx.AsyncClient(timeout=40) as client:
-            # Coba QR dulu
             r = await client.get(f"{WA_API_URL}/qr/{nomor}", headers={"x-api-key": WA_API_KEY})
             ctype = r.headers.get("Content-Type", "")
             if r.status_code == 200 and "image" in ctype:
@@ -496,7 +524,6 @@ async def jadibotwa_number(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         return
                 except:
                     pass
-            # Fallback ke pairing code kalau QR belum siap
             r2 = await client.post(f"{WA_API_URL}/control/start", headers={"x-api-key": WA_API_KEY}, json={"number": nomor})
             try:
                 data = r2.json()
@@ -512,6 +539,204 @@ async def jadibotwa_number(update: Update, context: ContextTypes.DEFAULT_TYPE):
             schedule_delete(status, 120)
     except Exception as e:
         await status.edit_text(f"❌ Gagal pairing ke {nomor}: {e}\n\nPastiin bot WA lagi online ya.")
+
+async def jpm_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    track_user(update.effective_user)
+    schedule_delete(update.message, 3)
+    if not is_premium(update.effective_user.id):
+        m = await update.message.reply_text("❌ Khusus Premium ⭐\nBeli premium dulu cuma 1 Stars.")
+        schedule_delete(m)
+        return
+    bisa, sudah = cek_limit_jpm(update.effective_user.id)
+    if not bisa:
+        m = await update.message.reply_text(f"❌ Limit JPM harian habis!\n\nKamu udah JPM {sudah}x hari ini.\nLimit: 5x per hari.\nLanjut besok ya.")
+        schedule_delete(m)
+        return
+    if not context.args:
+        m = await update.message.reply_text("Format: /jpm <teks>\nContoh: /jpm Halo semua ada asupan baru!\n\nKalo mau tag member: /jpm tag Halo semua!")
+        schedule_delete(m)
+        return
+    tambah_jpm(update.effective_user.id)
+    teks = " ".join(context.args)
+    tag = False
+    if teks.startswith("tag "):
+        tag = True
+        teks = teks[4:]
+    status = await update.message.reply_text(f"⏳ JPM dikirim ke semua grup... (Limit kamu: {sudah+1}/5 hari ini)\n\n{teks[:100]}")
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            r = await client.post(f"{WA_API_URL}/jpm", headers={"x-api-key": WA_API_KEY}, json={"text": teks, "tag": tag})
+            if r.status_code == 429:
+                await status.edit_text(f"❌ {r.json().get('error','Kena limit WA')}")
+            else:
+                await status.edit_text(f"✅ JPM dimulai!\n\nTeks: {teks}\nTag: {'Ya' if tag else 'Tidak'}\n\nBot WA lagi broadcast, jeda 5 detik per grup, max 20 grup.")
+    except Exception as e:
+        await status.edit_text(f"❌ Gagal JPM: {e}\nPastiin bot WA lagi online.")
+    schedule_delete(status, 60)
+
+async def listgc_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    track_user(update.effective_user)
+    schedule_delete(update.message, 3)
+    if not is_premium(update.effective_user.id):
+        m = await update.message.reply_text("❌ Khusus Premium ⭐")
+        schedule_delete(m)
+        return
+    status = await update.message.reply_text("⏳ Ngambil daftar grup...")
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            r = await client.get(f"{WA_API_URL}/groups", headers={"x-api-key": WA_API_KEY})
+            data = r.json()
+            if not data.get("connected"):
+                await status.edit_text("❌ WA belum terhubung. Pairing dulu pake /jadibotwa")
+                return
+            groups = data.get("groups", [])
+            if not groups:
+                await status.edit_text("Bot WA lu belum join grup manapun.")
+                return
+            text = f"📋 Bot WA lu udah join {len(groups)} grup:\n\n"
+            for i,g in enumerate(groups,1):
+                text += f"{i}. {g['name']}\n"
+            await status.edit_text(text)
+    except Exception as e:
+        await status.edit_text(f"❌ Gagal: {e}")
+    schedule_delete(status, 60)
+
+async def setwelcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    track_user(update.effective_user)
+    schedule_delete(update.message, 3)
+    if not is_premium(update.effective_user.id):
+        m = await update.message.reply_text("❌ Khusus Premium ⭐")
+        schedule_delete(m)
+        return
+    if not context.args:
+        m = await update.message.reply_text("Format: /setwelcome <teks>\nContoh: /setwelcome Halo @user selamat datang di grup!\n\nPake @user buat tag member baru, @grup buat nama grup")
+        schedule_delete(m)
+        return
+    teks = " ".join(context.args)
+    cur.execute("INSERT INTO welcome_cfg (id, welcome) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET welcome=excluded.welcome", (teks,))
+    conn.commit()
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            await client.post(f"{WA_API_URL}/setwelcome", headers={"x-api-key": WA_API_KEY}, json={"text": teks})
+    except:
+        pass
+    m = await update.message.reply_text(f"✅ Welcome berhasil diset!\n\n{teks}")
+    schedule_delete(m, 60)
+
+async def setgoodbye_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    track_user(update.effective_user)
+    schedule_delete(update.message, 3)
+    if not is_premium(update.effective_user.id):
+        m = await update.message.reply_text("❌ Khusus Premium ⭐")
+        schedule_delete(m)
+        return
+    if not context.args:
+        m = await update.message.reply_text("Format: /setgoodbye <teks>\nContoh: /setgoodbye @user keluar, dadah!")
+        schedule_delete(m)
+        return
+    teks = " ".join(context.args)
+    cur.execute("INSERT INTO welcome_cfg (id, goodbye) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET goodbye=excluded.goodbye", (teks,))
+    conn.commit()
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            await client.post(f"{WA_API_URL}/setgoodbye", headers={"x-api-key": WA_API_KEY}, json={"text": teks})
+    except:
+        pass
+    m = await update.message.reply_text(f"✅ Goodbye berhasil diset!\n\n{teks}")
+    schedule_delete(m, 60)
+
+async def welcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    track_user(update.effective_user)
+    schedule_delete(update.message, 3)
+    cur.execute("SELECT welcome, goodbye FROM welcome_cfg WHERE id=1")
+    row = cur.fetchone()
+    w = row[0] if row and row[0] else "- Belum diset -"
+    g = row[1] if row and row[1] else "- Belum diset -"
+    cur.execute("SELECT teks, aktif FROM promote_cfg WHERE id=1")
+    prow = cur.fetchone()
+    p = prow[0] if prow and prow[0] else "- Belum diset -"
+    pa = "ON" if prow and prow[1] else "OFF"
+    m = await update.message.reply_text(f"👋 Welcome / Goodbye / Promote\n\nWelcome:\n{w}\n\nGoodbye:\n{g}\n\nAuto Promote ({pa}):\n{p}\n\nGanti pake /setwelcome, /setgoodbye, /setpromote")
+    schedule_delete(m, 60)
+
+async def delwelcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    track_user(update.effective_user)
+    schedule_delete(update.message, 3)
+    if not is_premium(update.effective_user.id):
+        m = await update.message.reply_text("❌ Khusus Premium ⭐")
+        schedule_delete(m)
+        return
+    cur.execute("UPDATE welcome_cfg SET welcome=NULL, goodbye=NULL WHERE id=1")
+    conn.commit()
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            await client.post(f"{WA_API_URL}/setwelcome", headers={"x-api-key": WA_API_KEY}, json={"text": ""})
+            await client.post(f"{WA_API_URL}/setgoodbye", headers={"x-api-key": WA_API_KEY}, json={"text": ""})
+    except:
+        pass
+    m = await update.message.reply_text("✅ Welcome & Goodbye dihapus.")
+    schedule_delete(m, 60)
+
+async def setpromote_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    track_user(update.effective_user)
+    schedule_delete(update.message, 3)
+    if not is_premium(update.effective_user.id):
+        m = await update.message.reply_text("❌ Khusus Premium ⭐")
+        schedule_delete(m)
+        return
+    if not context.args:
+        m = await update.message.reply_text("Format: /setpromote <teks>\nKalo mau pake default: /setpromote default")
+        schedule_delete(m)
+        return
+    teks = PROMOTE_DEFAULT if context.args[0]=="default" else " ".join(context.args)
+    cur.execute("INSERT INTO promote_cfg (id, teks, aktif) VALUES (1, ?, 1) ON CONFLICT(id) DO UPDATE SET teks=excluded.teks, aktif=1", (teks,))
+    conn.commit()
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            await client.post(f"{WA_API_URL}/setpromote", headers={"x-api-key": WA_API_KEY}, json={"text": teks, "aktif": True})
+    except:
+        pass
+    m = await update.message.reply_text(f"✅ Auto Promote ON!\n\n{teks}")
+    schedule_delete(m, 60)
+
+async def promote_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    track_user(update.effective_user)
+    schedule_delete(update.message, 3)
+    if not is_premium(update.effective_user.id):
+        m = await update.message.reply_text("❌ Khusus Premium ⭐")
+        schedule_delete(m)
+        return
+    if not context.args or context.args[0] not in ["on","off"]:
+        m = await update.message.reply_text("Format: /promote on / off")
+        schedule_delete(m)
+        return
+    aktif = 1 if context.args[0]=="on" else 0
+    cur.execute("INSERT INTO promote_cfg (id, teks, aktif) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET aktif=excluded.aktif", (PROMOTE_DEFAULT, aktif))
+    conn.commit()
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            await client.post(f"{WA_API_URL}/setpromote", headers={"x-api-key": WA_API_KEY}, json={"aktif": bool(aktif)})
+    except:
+        pass
+    m = await update.message.reply_text(f"✅ Auto Promote {'ON' if aktif else 'OFF'}")
+    schedule_delete(m, 60)
+
+async def delpromote_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    track_user(update.effective_user)
+    schedule_delete(update.message, 3)
+    if not is_premium(update.effective_user.id):
+        m = await update.message.reply_text("❌ Khusus Premium ⭐")
+        schedule_delete(m)
+        return
+    cur.execute("DELETE FROM promote_cfg WHERE id=1")
+    conn.commit()
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            await client.post(f"{WA_API_URL}/setpromote", headers={"x-api-key": WA_API_KEY}, json={"text": "", "aktif": False})
+    except:
+        pass
+    m = await update.message.reply_text("✅ Auto Promote dihapus.")
+    schedule_delete(m, 60)
 
 async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     track_user(update.effective_user)
@@ -553,7 +778,7 @@ async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             m = await update.message.reply_text("Premium hanya 1 Stars ⭐\n\nSekali bayar, selamanya premium, nggak perlu join channel.", reply_markup=kb)
             schedule_delete(m)
     elif text == "❓ Bantuan":
-        m = await update.message.reply_text("Bantuan:\n\n• 📂 Daftar Link - Melihat semua link\n• 🌐 Website - Membuka website\n• ⭐ Premium - Beli premium 1 Stars\n• /jadibotwa - Jadiin nomer WA jadi bot (khusus Premium)\n• /id - Cek ID kamu\n• /cekid - Cek ID kamu\n• /myinfo - Info kamu\n• /endorse - Harga endorse\n• /stats - Statistik (khusus owner)\n• /setad - Pasang iklan (khusus owner)\n• /broadcast - Kirim iklan ke semua user (khusus owner)")
+        m = await update.message.reply_text("Bantuan:\n\n• 📂 Daftar Link - Melihat semua link\n• 🌐 Website - Membuka website\n• ⭐ Premium - Beli premium 1 Stars\n• /jadibotwa - Jadiin nomer WA jadi bot (khusus Premium)\n• /jpm <teks> - Broadcast WA ke semua grup (limit 5x/hari)\n• /jpm tag <teks> - Broadcast + tag member\n• /listgc - Liat daftar grup bot WA\n• /setwelcome <teks> - Set welcome grup WA\n• /setgoodbye <teks> - Set goodbye grup WA\n• /setpromote - Set auto promote saat join\n• /promote on/off - Nyalain/matiin auto promote\n• /delpromote - Hapus auto promote\n• /welcome - Liat welcome/goodbye/promote\n• /delwelcome - Hapus welcome/goodbye\n• /id - Cek ID kamu\n• /cekid - Cek ID kamu\n• /myinfo - Info kamu\n• /endorse - Harga endorse\n• /stats - Statistik (khusus owner)\n• /setad - Pasang iklan (khusus owner)\n• /broadcast - Kirim iklan ke semua user (khusus owner)")
         schedule_delete(m)
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -625,6 +850,15 @@ def main():
     app.add_handler(CommandHandler("delad", delad_cmd))
     app.add_handler(CommandHandler("broadcast", broadcast_cmd))
     app.add_handler(CommandHandler("jadibotwa", jadibotwa_cmd))
+    app.add_handler(CommandHandler("jpm", jpm_cmd))
+    app.add_handler(CommandHandler("listgc", listgc_cmd))
+    app.add_handler(CommandHandler("setwelcome", setwelcome_cmd))
+    app.add_handler(CommandHandler("setgoodbye", setgoodbye_cmd))
+    app.add_handler(CommandHandler("welcome", welcome_cmd))
+    app.add_handler(CommandHandler("delwelcome", delwelcome_cmd))
+    app.add_handler(CommandHandler("setpromote", setpromote_cmd))
+    app.add_handler(CommandHandler("promote", promote_cmd))
+    app.add_handler(CommandHandler("delpromote", delpromote_cmd))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_handler(PreCheckoutQueryHandler(precheckout_callback))
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, successful_payment))
