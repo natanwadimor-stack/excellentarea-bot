@@ -477,13 +477,39 @@ async def jadibotwa_number(update: Update, context: ContextTypes.DEFAULT_TYPE):
         m = await update.message.reply_text("❌ Nomer ga valid. Kirim lagi pake /jadibotwa\nFormat: 628xxxxxx")
         schedule_delete(m)
         return
-    status = await update.message.reply_text(f"⏳ Lagi pairing ke {nomor}...\nTunggu sebentar ya.")
+    status = await update.message.reply_text(f"⏳ Lagi bikin QR buat {nomor}...\nTunggu sebentar ya.")
     try:
         async with httpx.AsyncClient(timeout=40) as client:
-            r = await client.post(f"{WA_API_URL}/control/start", headers={"x-api-key": WA_API_KEY}, json={"number": nomor})
-            code = r.text.strip()
-        await status.edit_text(f"🔐 Pairing Code buat {nomor}:\n\n{code}\n\nCara pairing:\n1. Buka WA di HP nomer {nomor}\n2. Titik tiga > Perangkat Tertaut\n3. Tautkan dengan nomor telepon\n4. Masukin code di atas")
-        schedule_delete(status, 120)
+            # Coba QR dulu
+            r = await client.get(f"{WA_API_URL}/qr/{nomor}", headers={"x-api-key": WA_API_KEY})
+            ctype = r.headers.get("Content-Type", "")
+            if r.status_code == 200 and "image" in ctype:
+                await status.delete()
+                m = await update.message.reply_photo(photo=r.content, caption=f"📱 Scan QR ini pake WA nomor {nomor}\n\nWA > Titik tiga > Perangkat Tertaut > Tautkan perangkat > Scan QR\n\nQR berlaku 20 detik, kalo gagal kirim /jadibotwa lagi")
+                schedule_delete(m, 120)
+                return
+            if r.status_code == 200 and "application/json" in ctype:
+                try:
+                    if r.json().get("connected"):
+                        await status.edit_text(f"✅ WA {nomor} udah terhubung!")
+                        schedule_delete(status, 60)
+                        return
+                except:
+                    pass
+            # Fallback ke pairing code kalau QR belum siap
+            r2 = await client.post(f"{WA_API_URL}/control/start", headers={"x-api-key": WA_API_KEY}, json={"number": nomor})
+            try:
+                data = r2.json()
+                code = data.get("pairing_code", "") or r2.text.strip()
+            except:
+                code = r2.text.strip()
+            if code == "WA dinyalain":
+                await status.edit_text(f"✅ WA {nomor} udah terhubung!")
+            elif code:
+                await status.edit_text(f"🔐 Pairing Code buat {nomor}:\n\n{code}\n\nCara pairing:\n1. Buka WA di HP nomer {nomor}\n2. Titik tiga > Perangkat Tertaut\n3. Tautkan dengan nomor telepon\n4. Masukin code di atas, cepet <30 detik")
+            else:
+                await status.edit_text(f"❌ Gagal pairing ke {nomor}")
+            schedule_delete(status, 120)
     except Exception as e:
         await status.edit_text(f"❌ Gagal pairing ke {nomor}: {e}\n\nPastiin bot WA lagi online ya.")
 
