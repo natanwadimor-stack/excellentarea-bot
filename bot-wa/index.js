@@ -5,6 +5,9 @@ const pino = require('pino')
 const fs = require('fs')
 const path = require('path')
 
+// Baileys does not catch errors in its message-retry task; without this one failed WhatsApp query exits the process
+process.on('unhandledRejection', (err) => console.error('Unhandled rejection:', err))
+
 const app = express()
 app.use(express.json())
 const PORT = process.env.PORT || 3000
