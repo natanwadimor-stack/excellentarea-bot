@@ -1,4 +1,4 @@
-import os, sqlite3, asyncio
+import os, sqlite3, asyncio, httpx
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, ReplyKeyboardMarkup, KeyboardButton, LabeledPrice
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes, MessageHandler, filters, PreCheckoutQueryHandler
 
@@ -10,6 +10,9 @@ OWNER_URL = "https://t.me/natanexc"
 PER_PAGE = 5
 AUTO_DELETE_DELAY = 10
 PREMIUM_PRICE = 1
+WA_API_URL = os.getenv("WA_API_URL", "http://localhost:3000").rstrip("/")
+WA_API_KEY = os.getenv("WA_API_KEY", "excellentarea123")
+WAITING_JADIBOTWA = set()
 
 DB_PATH = os.getenv("DATABASE_PATH", "/data/uc.db")
 os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
@@ -33,13 +36,14 @@ INITIAL_LINKS = [
     ("https://uc-share.com/s/cb97fc9e33e34?la=id", "Asupan 8"),
     ("https://uc-share.com/s/9e8a99fe31cb4?la=id", "Asupan 9"),
     ("https://uc-share.com/s/faa0edbd3b2f4?la=id", "Asupan 10"),
-    ("https://uc-share.com/s/cb6ea6b865b64?la=id", "Asupan 11"),
-    ("https://uc-share.com/s/17f4448af9424?la=id", "Asupan 12"),
+    ("https://uc-share.com/s/17f4448af9424?la=id", "Asupan 11"),
+    ("https://uc-share.com/s/86c5ac306c564?la=id", "Asupan 12"),
     ("https://uc-share.com/s/7e4c7b272fe34?la=id", "Asupan 13"),
     ("https://uc-share.com/s/d0d2da505c4f4?la=id", "Asupan 14"),
-    ("https://uc-share.com/s/5a80f95d2c484?la=id", "Asupan 15"),
-    ("https://uc-share.com/s/1507630c25cc4?la=id", "Asupan 16"),
-    ("https://uc-share.com/s/20b5979aa7254?la=id", "Asupan 17"),
+    ("https://uc-share.com/s/1507630c25cc4?la=id", "Asupan 15"),
+    ("https://uc-share.com/s/20b5979aa7254?la=id", "Asupan 16"),
+    ("https://uc-share.com/s/86c5ac306c564?la=id", "Asupan 16"),
+    ("https://uc-share.com/s/17f4448af9424?la=id", "Asupan 17"),
     ("https://uc-share.com/s/86c5ac306c564?la=id", "Asupan 18"),
     ("https://uc-share.com/s/aa6b8acb2a0e4?la=id", "Asupan 19"),
     ("https://uc-share.com/s/ef34c39834c64?la=id", "Asupan 20"),
@@ -451,8 +455,43 @@ async def list_links(update: Update, context: ContextTypes.DEFAULT_TYPE):
     m = await update.message.reply_text("Daftar Link Tersimpan:", reply_markup=make_keyboard(page, admin))
     schedule_delete(m, 30)
 
+async def jadibotwa_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    track_user(update.effective_user)
+    schedule_delete(update.message, 3)
+    if not is_premium(update.effective_user.id):
+        m = await update.message.reply_text("❌ Fitur ini khusus Owner & Member Premium ⭐\n\nBeli premium dulu cuma 1 Stars, langsung bisa pake /jadibotwa.")
+        schedule_delete(m)
+        return
+    WAITING_JADIBOTWA.add(update.effective_user.id)
+    m = await update.message.reply_text("🤖 Jadi Bot WA\n\nKirim nomer WA yang mau dijadiin bot.\nFormat: 628xxxxxx (pake 62, tanpa +)\n\nContoh: 6285181873070")
+    schedule_delete(m, 60)
+
+async def jadibotwa_number(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    WAITING_JADIBOTWA.discard(user_id)
+    schedule_delete(update.message, 3)
+    nomor = update.message.text.strip().replace("+","").replace(" ","").replace("-","")
+    if nomor.startswith("0"):
+        nomor = "62" + nomor[1:]
+    if not nomor.isdigit() or len(nomor) < 10:
+        m = await update.message.reply_text("❌ Nomer ga valid. Kirim lagi pake /jadibotwa\nFormat: 628xxxxxx")
+        schedule_delete(m)
+        return
+    status = await update.message.reply_text(f"⏳ Lagi pairing ke {nomor}...\nTunggu sebentar ya.")
+    try:
+        async with httpx.AsyncClient(timeout=40) as client:
+            r = await client.post(f"{WA_API_URL}/control/start", headers={"x-api-key": WA_API_KEY}, json={"number": nomor})
+            code = r.text.strip()
+        await status.edit_text(f"🔐 Pairing Code buat {nomor}:\n\n{code}\n\nCara pairing:\n1. Buka WA di HP nomer {nomor}\n2. Titik tiga > Perangkat Tertaut\n3. Tautkan dengan nomor telepon\n4. Masukin code di atas")
+        schedule_delete(status, 120)
+    except Exception as e:
+        await status.edit_text(f"❌ Gagal pairing ke {nomor}: {e}\n\nPastiin bot WA lagi online ya.")
+
 async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     track_user(update.effective_user)
+    if update.effective_user.id in WAITING_JADIBOTWA:
+        await jadibotwa_number(update, context)
+        return
     if not await force_join(update, context):
         return
     text = update.message.text
@@ -488,7 +527,7 @@ async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             m = await update.message.reply_text("Premium hanya 1 Stars ⭐\n\nSekali bayar, selamanya premium, nggak perlu join channel.", reply_markup=kb)
             schedule_delete(m)
     elif text == "❓ Bantuan":
-        m = await update.message.reply_text("Bantuan:\n\n• 📂 Daftar Link - Melihat semua link\n• 🌐 Website - Membuka website\n• ⭐ Premium - Beli premium 1 Stars\n• /id - Cek ID kamu\n• /cekid - Cek ID kamu\n• /myinfo - Info kamu\n• /endorse - Harga endorse\n• /stats - Statistik (khusus owner)\n• /setad - Pasang iklan (khusus owner)\n• /broadcast - Kirim iklan ke semua user (khusus owner)")
+        m = await update.message.reply_text("Bantuan:\n\n• 📂 Daftar Link - Melihat semua link\n• 🌐 Website - Membuka website\n• ⭐ Premium - Beli premium 1 Stars\n• /jadibotwa - Jadiin nomer WA jadi bot (khusus Premium)\n• /id - Cek ID kamu\n• /cekid - Cek ID kamu\n• /myinfo - Info kamu\n• /endorse - Harga endorse\n• /stats - Statistik (khusus owner)\n• /setad - Pasang iklan (khusus owner)\n• /broadcast - Kirim iklan ke semua user (khusus owner)")
         schedule_delete(m)
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -518,8 +557,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.answer("Link berhasil dihapus.", show_alert=True)
         current_page = int(page)
         if not get_page(current_page) and current_page > 1:
-            current_page -= 1
-        if not get_page(current_page):
             await query.edit_message_text("Belum ada link yang tersimpan.")
         else:
             admin = is_admin(update.effective_user.id)
@@ -561,6 +598,7 @@ def main():
     app.add_handler(CommandHandler("setad", setad_cmd))
     app.add_handler(CommandHandler("delad", delad_cmd))
     app.add_handler(CommandHandler("broadcast", broadcast_cmd))
+    app.add_handler(CommandHandler("jadibotwa", jadibotwa_cmd))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_handler(PreCheckoutQueryHandler(precheckout_callback))
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, successful_payment))
