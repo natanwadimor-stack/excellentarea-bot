@@ -1,99 +1,196 @@
-const express = require('express');
-const cors = require('cors');
-const fs = require('fs');
-const path = require('path');
-const QRCode = require('qrcode');
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
-const pino = require('pino');
-const app = express();
-app.use(cors());
-app.use(express.json());
-const WA_API_KEY = process.env.WA_API_KEY || 'excellentarea123';
-const PORT = process.env.PORT || 3000;
-const sockets = {};
-const qrStore = {};
-function normalizePhone(num){
-  let n = String(num||'').replace(/[^0-9]/g,'');
-  if(!n) return '';
-  if(n.startsWith('0')) n = '62' + n.slice(1);
-  if(!n.startsWith('62')) n = '62' + n;
-  return n;
-}
-function authFolder(num){ return path.join(__dirname,'sessions',num); }
-async function createSocket(num){
-  if(sockets[num]) return sockets[num];
-  const folder = authFolder(num);
-  fs.mkdirSync(folder,{recursive:true});
-  const { state, saveCreds } = await useMultiFileAuthState(folder);
-  const { version } = await fetchLatestBaileysVersion();
-  const sock = makeWASocket({version,logger:pino({level:'silent'}),printQRInTerminal:false,auth:state,browser:['ExcellentArea','Chrome','1.0'],connectTimeoutMs:60000});
-  sockets[num] = sock;
-  sock.ev.on('creds.update', saveCreds);
-  sock.ev.on('connection.update',(update)=>{
-    const {connection,lastDisconnect,qr} = update;
-    if(qr) qrStore[num] = qr;
-    if(connection==='close'){
-      const code = lastDisconnect?.error?.output?.statusCode;
-      console.log(`[WA ${num}] putus code=${code}`);
-      delete sockets[num];
-      if(code !== DisconnectReason.loggedOut){ setTimeout(()=>createSocket(num).catch(()=>{}),3000); }
-      else { try{ fs.rmSync(folder,{recursive:true,force:true}); }catch(e){} delete qrStore[num]; }
-    }
-    if(connection==='open'){ console.log(`[WA ${num}] terhubung`); delete qrStore[num]; }
-  });
-  return sock;
-}
-async function handleJadibot(req,res){
-  const key = req.headers['x-api-key'];
-  if(key !== WA_API_KEY) return res.status(403).json({error:'Forbidden'});
-  const raw = req.body.phoneNumber || req.body.number || req.body.phone || req.body.to || req.body.target || '';
-  const num = normalizePhone(raw);
-  if(!num || num.length < 10) return res.status(400).json({error:'Nomor tidak valid'});
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys')
+const express = require('express')
+const QRCode = require('qrcode')
+const pino = require('pino')
+const fs = require('fs')
+const path = require('path')
+
+const app = express()
+app.use(express.json())
+const PORT = process.env.PORT || 3000
+const API_KEY = process.env.WA_API_KEY || 'excellentarea123'
+const SESSION_DIR = process.env.SESSION_DIR || './session'
+const WELCOME_FILE = path.join(SESSION_DIR, 'welcome.json')
+const PROMOTE_FILE = path.join(SESSION_DIR, 'promote.json')
+fs.mkdirSync(SESSION_DIR, { recursive: true })
+
+let sock = null
+let latestQR = null
+let isConnected = false
+let jpmCountHariIni = 0
+let jpmTerakhir = 0
+let welcomeText = ''
+let goodbyeText = ''
+let promoteText = `✨ Selamat Datang di ExcellentArea ✨\n\nHalo kak, selamat bergabung di grup kami!\n\nBuat yang mau update asupan terbaru setiap hari, langsung aja kunjungi website resmi kami:\n\n🌐 https://excellentarea.vercel.app\n\nDi sana update-nya paling cepat, rapi, dan lengkap. Jangan lupa bookmark halamannya ya kak, biar ga ketinggalan update terbaru.\n\nTerima kasih sudah bergabung, enjoy di grup ini! 🙏`
+let promoteAktif = true
+const lastPromotePerGrup = {}
+
+const LIMIT_PER_HARI = 100
+const MAX_GRUP_PER_JPM = 20
+const JEDA_MS = 5000
+const COOLDOWN_MS = 60000
+const PROMOTE_COOLDOWN_MS = 30 * 60 * 1000
+
+function loadWelcome(){
   try{
-    let sock = sockets[num];
-    if(sock && sock.user) return res.json({pairing_code:'WA dinyalain',status:'connected'});
-    if(sock && !sock.user){ try{ sock.end(undefined); }catch(e){} delete sockets[num]; }
-    sock = await createSocket(num);
-    await new Promise(r=>setTimeout(r,1500));
-    if(sock.user) return res.json({pairing_code:'WA dinyalain',status:'connected'});
-    const code = await sock.requestPairingCode(num);
-    const pairing = code ? code.match(/.{1,4}/g).join('-') : code;
-    return res.json({pairing_code:pairing});
-  }catch(e){
-    try{ if(sockets[num]) sockets[num].end(undefined); }catch(err){}
-    delete sockets[num];
-    try{ fs.rmSync(authFolder(num),{recursive:true,force:true}); }catch(err){}
-    return res.status(500).json({error:e.message||'Gagal pairing'});
+    if(fs.existsSync(WELCOME_FILE)){
+      const data = JSON.parse(fs.readFileSync(WELCOME_FILE,'utf8'))
+      welcomeText = data.welcome || ''
+      goodbyeText = data.goodbye || ''
+    }
+  }catch(e){}
+}
+function saveWelcome(){
+  try{ fs.writeFileSync(WELCOME_FILE, JSON.stringify({welcome:welcomeText, goodbye:goodbyeText})) }catch(e){}
+}
+function loadPromote(){
+  try{
+    if(fs.existsSync(PROMOTE_FILE)){
+      const d = JSON.parse(fs.readFileSync(PROMOTE_FILE,'utf8'))
+      promoteText = d.text || promoteText
+      promoteAktif = d.aktif !== false
+    }
+  }catch(e){}
+}
+function savePromote(){
+  try{ fs.writeFileSync(PROMOTE_FILE, JSON.stringify({text:promoteText, aktif:promoteAktif})) }catch(e){}
+}
+loadWelcome()
+loadPromote()
+
+function auth(req,res,next){
+  if(req.headers['x-api-key'] !== API_KEY) return res.status(401).json({error:'unauthorized'})
+  next()
+}
+
+app.get('/', (req,res)=> res.send(`Bot WA ExcellentArea<br>Status: ${isConnected ? 'TERHUBUNG' : 'BELUM'}<br>JPM Hari Ini: ${jpmCountHariIni}/${LIMIT_PER_HARI}<br>Promote: ${promoteAktif ? 'ON' : 'OFF'}`))
+
+app.get('/qr/:nomor', auth, async (req,res)=>{
+  if(isConnected) return res.json({connected:true})
+  if(!latestQR) return res.status(404).json({error:'QR belum siap'})
+  res.set('Content-Type','image/png')
+  const png = await QRCode.toBuffer(latestQR)
+  res.send(png)
+})
+
+app.post('/control/start', auth, async (req,res)=>{
+  const nomor = (req.body.number||'').replace(/[^0-9]/g,'')
+  if(!nomor) return res.status(400).send('nomor kosong')
+  if(isConnected) return res.send('WA dinyalain')
+  if(!sock) return res.status(500).send('Bot belum nyala')
+  try{
+    const code = await sock.requestPairingCode(nomor)
+    res.json({pairing_code: code?.match(/.{1,4}/g)?.join('-') || code})
+  }catch(e){ res.send('Gagal: '+e.message) }
+})
+
+app.get('/groups', auth, async (req,res)=>{
+  if(!sock || !isConnected) return res.json({connected:false})
+  const groups = await sock.groupFetchAllParticipating()
+  const list = Object.values(groups).map(g=>({id:g.id, name:g.subject}))
+  res.json({connected:true, groups:list})
+})
+
+app.post('/jpm', auth, async (req,res)=>{
+  if(!sock || !isConnected) return res.status(400).json({error:'WA belum terhubung'})
+  const { text, tag } = req.body
+  if(!text) return res.status(400).json({error:'teks kosong'})
+  const now = Date.now()
+  if(now - jpmTerakhir < COOLDOWN_MS) return res.status(429).json({error:'Tunggu 1 menit dulu, jangan spam'})
+  if(jpmCountHariIni >= LIMIT_PER_HARI) return res.status(429).json({error:'Limit harian WA habis, lanjut besok'})
+  jpmTerakhir = now
+  res.json({ok:true, message:'JPM dimulai'})
+  const groups = Object.values(await sock.groupFetchAllParticipating()).slice(0, MAX_GRUP_PER_JPM)
+  for(const g of groups){
+    if(jpmCountHariIni >= LIMIT_PER_HARI) break
+    try{
+      if(tag){
+        const meta = await sock.groupMetadata(g.id)
+        const mentions = meta.participants.map(p=>p.id)
+        await sock.sendMessage(g.id, { text, mentions })
+      } else {
+        await sock.sendMessage(g.id, { text })
+      }
+      jpmCountHariIni++
+    }catch(e){}
+    await new Promise(r=>setTimeout(r, JEDA_MS))
   }
-}
-app.get('/',(req,res)=>res.json({status:'online'}));
-app.post('/jadibot', handleJadibot);
-app.post('/control/start', handleJadibot);
-app.get('/qr/:num', async (req,res)=>{
-  const key = req.headers['x-api-key'];
-  if(key && key !== WA_API_KEY) return res.status(403).json({error:'Forbidden'});
-  const num = normalizePhone(req.params.num);
-  if(!num) return res.status(400).json({error:'Nomor tidak valid'});
-  try{
-    let sock = sockets[num];
-    if(sock && sock.user) return res.json({connected:true});
-    if(!sock) sock = await createSocket(num);
-    for(let i=0;i<15;i++){
-      if(qrStore[num]) break;
-      if(sock.user) return res.json({connected:true});
-      await new Promise(r=>setTimeout(r,1000));
+})
+
+app.post('/setwelcome', auth, async (req,res)=>{
+  welcomeText = req.body.text || ''
+  saveWelcome()
+  res.json({ok:true, welcome:welcomeText})
+})
+
+app.post('/setgoodbye', auth, async (req,res)=>{
+  goodbyeText = req.body.text || ''
+  saveWelcome()
+  res.json({ok:true, goodbye:goodbyeText})
+})
+
+app.post('/setpromote', auth, async (req,res)=>{
+  if(req.body.text !== undefined) promoteText = req.body.text
+  if(req.body.aktif !== undefined) promoteAktif = req.body.aktif
+  savePromote()
+  res.json({ok:true, aktif:promoteAktif})
+})
+
+app.get('/welcome', auth, async (req,res)=>{
+  res.json({welcome:welcomeText, goodbye:goodbyeText})
+})
+
+app.get('/promote', auth, async (req,res)=>{
+  res.json({text:promoteText, aktif:promoteAktif})
+})
+
+app.listen(PORT, ()=> console.log('Server WA jalan di port '+PORT))
+
+async function startBot(){
+  const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR)
+  const { version } = await fetchLatestBaileysVersion()
+  sock = makeWASocket({ version, logger: pino({level:'silent'}), auth: state, printQRInTerminal:false })
+  sock.ev.on('creds.update', saveCreds)
+  sock.ev.on('connection.update', async (update)=>{
+    const { connection, lastDisconnect, qr } = update
+    if(qr) latestQR = qr
+    if(connection==='open'){ isConnected=true; latestQR=null; console.log('✅ Bot WA Terhubung!') }
+    if(connection==='close'){
+      isConnected=false
+      const code = lastDisconnect?.error?.output?.statusCode
+      if(code !== DisconnectReason.loggedOut) setTimeout(startBot, 3000)
+      else console.log('Logout, hapus folder session')
     }
-    if(sock.user) return res.json({connected:true});
-    if(!qrStore[num]) return res.status(408).json({error:'QR belum siap, coba lagi'});
-    const dataUrl = await QRCode.toDataURL(qrStore[num],{width:512,margin:2});
-    res.setHeader('Content-Type','image/png');
-    res.send(Buffer.from(dataUrl.split(',')[1],'base64'));
-  }catch(e){ res.status(500).json({error:e.message}); }
-});
-app.get('/status/:num', async (req,res)=>{
-  const num = normalizePhone(req.params.num);
-  const sock = sockets[num];
-  if(sock && sock.user) return res.json({connected:true,number:num});
-  return res.json({connected:false,number:num});
-});
-app.listen(PORT,()=>console.log(`Server berjalan di port ${PORT}`));
+  })
+  sock.ev.on('group-participants.update', async (update)=>{
+    if(!isConnected) return
+    const { id, participants, action } = update
+    try{
+      const meta = await sock.groupMetadata(id)
+      for(const p of participants){
+        const userJid = p.id || p.jid || p
+        const nomor = userJid.replace(/[^0-9]/g,'')
+        if(action==='add'){
+          if(welcomeText){
+            let teks = welcomeText.replace(/@user/g, '@'+nomor).replace(/@grup/g, meta.subject)
+            await sock.sendMessage(id, { text: teks, mentions: [userJid] })
+            await new Promise(r=>setTimeout(r, 3000))
+          }
+          if(promoteAktif && promoteText){
+            const now = Date.now()
+            const terakhir = lastPromotePerGrup[id] || 0
+            if(now - terakhir > PROMOTE_COOLDOWN_MS){
+              lastPromotePerGrup[id] = now
+              await sock.sendMessage(id, { text: promoteText })
+            }
+          }
+        }
+        if((action==='remove' || action==='leave') && goodbyeText){
+          let teks = goodbyeText.replace(/@user/g, '@'+nomor).replace(/@grup/g, meta.subject)
+          await sock.sendMessage(id, { text: teks, mentions: [userJid] })
+        }
+      }
+    }catch(e){ console.log('Welcome/Promote error:', e.message) }
+  })
+}
+startBot()
