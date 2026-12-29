@@ -60,15 +60,24 @@ if cur.fetchone()[0] == 0:
 
 PROMOTE_DEFAULT = """✨ Selamat Datang di ExcellentArea ✨
 
-Halo kak, selamat bergabung di grup kami!
+Halo kak,
+selamat bergabung di grup kami!
 
-Buat yang mau update asupan terbaru setiap hari, langsung aja kunjungi website resmi kami:
+Buat kakak yang mau update
+asupan terbaru setiap hari,
+langsung aja kunjungi
+website resmi kami:
 
 🌐 https://excellentarea.vercel.app
 
-Di sana update-nya paling cepat, rapi, dan lengkap. Jangan lupa bookmark halamannya ya kak, biar ga ketinggalan update terbaru.
+Di sana update-nya paling cepat,
+rapi, dan lengkap.
 
-Terima kasih sudah bergabung, enjoy di grup ini! 🙏"""
+Jangan lupa bookmark halamannya ya kak,
+biar ga ketinggalan update terbaru.
+
+Terima kasih sudah bergabung,
+enjoy di grup ini! 🙏"""
 
 def is_admin(user_id):
     return user_id == ADMIN_ID
@@ -552,16 +561,17 @@ async def jpm_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         m = await update.message.reply_text(f"❌ Limit JPM harian habis!\n\nKamu udah JPM {sudah}x hari ini.\nLimit: 5x per hari.\nLanjut besok ya.")
         schedule_delete(m)
         return
-    if not context.args:
+    full = update.message.text
+    if len(full.split(" ", 1)) < 2:
         m = await update.message.reply_text("Format: /jpm <teks>\nContoh: /jpm Halo semua ada asupan baru!\n\nKalo mau tag member: /jpm tag Halo semua!")
         schedule_delete(m)
         return
     tambah_jpm(update.effective_user.id)
-    teks = " ".join(context.args)
+    teks = full.split(" ", 1)[1].strip()
     tag = False
     if teks.startswith("tag "):
         tag = True
-        teks = teks[4:]
+        teks = teks[4:].strip()
     status = await update.message.reply_text(f"⏳ JPM dikirim ke semua grup... (Limit kamu: {sudah+1}/5 hari ini)\n\n{teks[:100]}")
     try:
         async with httpx.AsyncClient(timeout=30) as client:
@@ -569,7 +579,7 @@ async def jpm_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if r.status_code == 429:
                 await status.edit_text(f"❌ {r.json().get('error','Kena limit WA')}")
             else:
-                await status.edit_text(f"✅ JPM dimulai!\n\nTeks: {teks}\nTag: {'Ya' if tag else 'Tidak'}\n\nBot WA lagi broadcast, jeda 5 detik per grup, max 20 grup.")
+                await status.edit_text(f"✅ JPM dimulai!\n\nTag: {'Ya' if tag else 'Tidak'}\n\nBot WA lagi broadcast, jeda 5 detik per grup, max 20 grup.")
     except Exception as e:
         await status.edit_text(f"❌ Gagal JPM: {e}\nPastiin bot WA lagi online.")
     schedule_delete(status, 60)
@@ -608,11 +618,12 @@ async def setwelcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         m = await update.message.reply_text("❌ Khusus Premium ⭐")
         schedule_delete(m)
         return
-    if not context.args:
-        m = await update.message.reply_text("Format: /setwelcome <teks>\nContoh: /setwelcome Halo @user selamat datang di grup!\n\nPake @user buat tag member baru, @grup buat nama grup")
+    full = update.message.text
+    if len(full.split(" ", 1)) < 2:
+        m = await update.message.reply_text("Format: /setwelcome <teks>\nContoh: /setwelcome Halo @user selamat datang di grup!")
         schedule_delete(m)
         return
-    teks = " ".join(context.args)
+    teks = full.split(" ", 1)[1].strip()
     cur.execute("INSERT INTO welcome_cfg (id, welcome) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET welcome=excluded.welcome", (teks,))
     conn.commit()
     try:
@@ -630,11 +641,12 @@ async def setgoodbye_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         m = await update.message.reply_text("❌ Khusus Premium ⭐")
         schedule_delete(m)
         return
-    if not context.args:
+    full = update.message.text
+    if len(full.split(" ", 1)) < 2:
         m = await update.message.reply_text("Format: /setgoodbye <teks>\nContoh: /setgoodbye @user keluar, dadah!")
         schedule_delete(m)
         return
-    teks = " ".join(context.args)
+    teks = full.split(" ", 1)[1].strip()
     cur.execute("INSERT INTO welcome_cfg (id, goodbye) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET goodbye=excluded.goodbye", (teks,))
     conn.commit()
     try:
@@ -684,11 +696,13 @@ async def setpromote_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         m = await update.message.reply_text("❌ Khusus Premium ⭐")
         schedule_delete(m)
         return
-    if not context.args:
+    full = update.message.text
+    if len(full.split(" ", 1)) < 2:
         m = await update.message.reply_text("Format: /setpromote <teks>\nKalo mau pake default: /setpromote default")
         schedule_delete(m)
         return
-    teks = PROMOTE_DEFAULT if context.args[0]=="default" else " ".join(context.args)
+    isi = full.split(" ", 1)[1].strip()
+    teks = PROMOTE_DEFAULT if isi == "default" else isi
     cur.execute("INSERT INTO promote_cfg (id, teks, aktif) VALUES (1, ?, 1) ON CONFLICT(id) DO UPDATE SET teks=excluded.teks, aktif=1", (teks,))
     conn.commit()
     try:
