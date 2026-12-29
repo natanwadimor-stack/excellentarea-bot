@@ -1,118 +1,135 @@
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
 const express = require('express');
-const qrcode = require('qrcode-terminal');
+const cors = require('cors');
 const fs = require('fs');
+const path = require('path');
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
+const pino = require('pino');
 
 const app = express();
+app.use(cors());
 app.use(express.json());
 
-const WA_API_KEY = process.env.WA_API_KEY || "ganti-rahasia-lu";
-const OWNER_NUMBER = process.env.OWNER_NUMBER || "628xxx";
-const WEBSITE = "https://excellentarea.vercel.app";
-const MAX_WELCOME_PER_DAY = 20;
+const WA_API_KEY = process.env.WA_API_KEY || 'excellentarea123';
+const PORT = process.env.PORT || 3000;
 
-let sock = null;
-let isRunning = false;
-let lastJoin = 0;
-let welcomeCount = 0;
-let welcomeDate = new Date().toDateString();
+const sockets = {}; // nomor -> sock
 
-async function startWA() {
-  if (isRunning) return "WA udah nyala";
-  const { state, saveCreds } = await useMultiFileAuthState('./session');
-  sock = makeWASocket({ auth: state, printQRInTerminal: false });
-  isRunning = true;
+function normalizePhone(num){
+  let n = String(num||'').replace(/[^0-9]/g,'');
+  if(n.startsWith('0')) n = '62' + n.slice(1);
+  if(!n.startsWith('62')) n = '62' + n;
+  return n;
+}
 
-  sock.ev.on('creds.update', saveCreds);
-  sock.ev.on('connection.update', (update) => {
-    const { connection, lastDisconnect, qr } = update;
-    if (qr) qrcode.generate(qr, { small: true });
-    if (connection === 'close') {
-      isRunning = false;
-      const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
-      if (shouldReconnect) setTimeout(startWA, 5000);
-    }
-    if (connection === 'open') console.log('WA terhubung!');
+function authFolder(num){
+  return path.join(__dirname, 'sessions', num);
+}
+
+async function createSocket(num){
+  if(sockets[num]) return sockets[num];
+  const folder = authFolder(num);
+  fs.mkdirSync(folder, { recursive:true });
+  const { state, saveCreds } = await useMultiFileAuthState(folder);
+  const { version } = await fetchLatestBaileysVersion();
+  const sock = makeWASocket({
+    version,
+    logger: pino({ level: 'silent' }),
+    printQRInTerminal: false,
+    auth: state,
+    browser: ['ExcellentArea','Chrome','1.0'],
+    connectTimeoutMs: 60000,
   });
+  sockets[num] = sock;
+  sock.ev.on('creds.update', saveCreds);
+  sock.ev.on('connection.update', (update)=>{
+    const { connection, lastDisconnect } = update;
+    if(connection === 'close'){
+      const code = lastDisconnect?.error?.output?.statusCode;
+      const shouldReconnect = code !== DisconnectReason.loggedOut;
+      console.log(`[WA ${num}] putus, code=${code}, reconnect=${shouldReconnect}`);
+      delete sockets[num];
+      if(shouldReconnect){
+        setTimeout(()=>createSocket(num).catch(()=>{}), 3000);
+      } else {
+        // logged out, hapus sesi biar bisa pairing ulang
+        try{ fs.rmSync(folder,{recursive:true,force:true}); }catch(e){}
+      }
+    }
+    if(connection === 'open'){
+      console.log(`[WA ${num}] terhubung sebagai ${sock.user?.id}`);
+    }
+  });
+  return sock;
+}
 
-  sock.ev.on('messages.upsert', async ({ messages }) => {
-    const msg = messages[0];
-    if (!msg.message) return;
-    const from = msg.key.remoteJid;
-    const sender = msg.key.participant || from;
-    const text = msg.message.conversation || msg.message.extendedTextMessage?.text || "";
-    if (!sender.includes(OWNER_NUMBER)) return;
+app.get('/', (req,res)=>res.json({status:'online', service:'bot-wa excellentarea'}));
 
-    if (text.startsWith('.join ')) {
-      const now = Date.now();
-      if (now - lastJoin < 30000) return sock.sendMessage(from, { text: "Sabar, tunggu 30 detik dulu biar ga kena banned." });
-      lastJoin = now;
-      const link = text.replace('.join ', '').trim();
-      const code = link.split('/').pop()?.split('?')[0];
-      if (!code) return sock.sendMessage(from, { text: "Link ga valid." });
-      try {
-        await sock.groupAcceptInvite(code);
-        await sock.sendMessage(from, { text: "Berhasil join grup." });
-      } catch (e) {
-        await sock.sendMessage(from, { text: "Gagal join: " + e.message });
+app.get('/status/:num', async (req,res)=>{
+  const num = normalizePhone(req.params.num);
+  const sock = sockets[num];
+  if(sock && sock.user) return res.json({connected:true, number:num, user:sock.user.id});
+  return res.json({connected:false, number:num});
+});
+
+app.post('/jadibot', async (req,res)=>{
+  const key = req.headers['x-api-key'];
+  if(key !== WA_API_KEY) return res.status(403).json({error:'Forbidden'});
+
+  const num = normalizePhone(req.body.phoneNumber || req.body.number || '');
+  if(!num || num.length < 10) return res.status(400).json({error:'Nomor tidak valid'});
+
+  try{
+    let sock = sockets[num];
+
+    // kalo udah bener-bener nyambung sebagai nomor itu, baru bilang WA dinyalain
+    if(sock && sock.user){
+      const myNum = (sock.user.id||'').split(':')[0].split('@')[0];
+      if(myNum === num){
+        return res.json({pairing_code:'WA dinyalain', status:'connected'});
       }
     }
 
-    if (text === '.ping') {
-      await sock.sendMessage(from, { text: "Pong! Bot WA aman online." });
+    // kalo socket ada tapi belum nyambung, buang dulu biar bersih
+    if(sock && !sock.user){
+      try{ sock.end(undefined); }catch(e){}
+      delete sockets[num];
     }
 
-    if (text === '.status') {
-      const today = new Date().toDateString();
-      if (today !== welcomeDate) { welcomeDate = today; welcomeCount = 0; }
-      await sock.sendMessage(from, { text: `Status Bot WA\nWelcome hari ini: ${welcomeCount}/${MAX_WELCOME_PER_DAY}` });
+    sock = await createSocket(num);
+
+    // tunggu socket siap dikit
+    await new Promise(r=>setTimeout(r,1500));
+
+    if(sock.user){
+      return res.json({pairing_code:'WA dinyalain', status:'connected'});
     }
-  });
 
-  sock.ev.on('group-participants.update', async (update) => {
-    const { id, participants, action } = update;
-    if (action !== 'add') return;
-
-    const today = new Date().toDateString();
-    if (today !== welcomeDate) {
-      welcomeDate = today;
-      welcomeCount = 0;
-    }
-    if (welcomeCount >= MAX_WELCOME_PER_DAY) return;
-
-    const member = participants[0];
-    const nomor = member.split('@')[0];
-
-    await new Promise(r => setTimeout(r, 5000));
-
-    try {
-      const teks = `Halo @${nomor} 👋 Selamat datang di grup!\n\nKenalan dulu sama Excellent Area ya.\nWebsite hiburan dewasa 18+ yang update tiap hari, tanpa ribet.\n\n🌐 ${WEBSITE}\n\nFull update, loading cepet, ga perlu daftar.\nSilakan dijelajahi, tapi khusus 18+ aja ya.`;
-      await sock.sendMessage(id, { text: teks, mentions: [member] });
-      welcomeCount++;
-      console.log(`Welcome terkirim ke ${id}, total: ${welcomeCount}/${MAX_WELCOME_PER_DAY}`);
-    } catch (e) {
-      console.log("Gagal kirim welcome:", e.message);
-    }
-  });
-
-  return "WA dinyalain";
-}
-
-async function stopWA() {
-  if (sock) { try { await sock.logout(); } catch {} sock = null; }
-  isRunning = false;
-  try { fs.rmSync('./session', { recursive: true, force: true }); } catch {}
-  return "WA dimatiin";
-}
-
-app.post('/control/:action', async (req, res) => {
-  if (req.headers['x-api-key'] !== WA_API_KEY) return res.status(403).send("Forbidden");
-  const { action } = req.params;
-  if (action === 'start') return res.send(await startWA());
-  if (action === 'stop') return res.send(await stopWA());
-  if (action === 'status') return res.send(isRunning ? "WA ONLINE" : "WA OFFLINE");
-  res.status(404).send("Action ga ada");
+    const code = await sock.requestPairingCode(num);
+    const pairing = code ? code.match(/.{1,4}/g).join('-') : code;
+    console.log(`[WA ${num}] pairing code: ${pairing}`);
+    return res.json({pairing_code: pairing});
+  }catch(e){
+    console.error('jadibot error', e);
+    // kalo error pairing, bersihin sesi biar bisa coba lagi
+    const folder = authFolder(num);
+    try{ if(sockets[num]) sockets[num].end(undefined); }catch(err){}
+    delete sockets[num];
+    try{ fs.rmSync(folder,{recursive:true,force:true}); }catch(err){}
+    return res.status(500).json({error: e.message || 'Gagal membuat pairing code'});
+  }
 });
 
-app.get('/', (req, res) => res.send("Bot WA JPM Aman Online"));
-app.listen(process.env.PORT || 3000, () => console.log("Server jalan"));
+app.post('/send', async (req,res)=>{
+  const key = req.headers['x-api-key'];
+  if(key !== WA_API_KEY) return res.status(403).json({error:'Forbidden'});
+  const num = normalizePhone(req.body.to||'');
+  const msg = req.body.message||'';
+  const sock = sockets[num];
+  if(!sock || !sock.user) return res.status(400).json({error:'Bot WA belum terhubung'});
+  try{
+    await sock.sendMessage(num+'@s.whatsapp.net', {text: msg});
+    res.json({success:true});
+  }catch(e){ res.status(500).json({error:e.message}); }
+});
+
+app.listen(PORT, ()=>console.log(`Server berjalan di port ${PORT}`));
