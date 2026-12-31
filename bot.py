@@ -5,6 +5,8 @@ from telegram.ext import Application, CommandHandler, CallbackQueryHandler, Cont
 TOKEN = os.getenv("TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "9137351243"))
 CHANNEL = "@excellentareainpo"
+GROUP_LINK = "https://t.me/+76uIFXo8-lNiZmJl"
+GROUP_ID = os.getenv("GROUP_ID", "-1005773118812")
 WEBSITE = "https://excellentarea.vercel.app"
 OWNER_URL = "https://t.me/natanexc"
 PER_PAGE = 5
@@ -26,6 +28,7 @@ cur.execute("CREATE TABLE IF NOT EXISTS ads (id INTEGER PRIMARY KEY AUTOINCREMEN
 cur.execute("CREATE TABLE IF NOT EXISTS jpm_log (user_id INTEGER, tanggal TEXT, jumlah INTEGER DEFAULT 0, PRIMARY KEY(user_id, tanggal))")
 cur.execute("CREATE TABLE IF NOT EXISTS welcome_cfg (id INTEGER PRIMARY KEY, welcome TEXT, goodbye TEXT)")
 cur.execute("CREATE TABLE IF NOT EXISTS promote_cfg (id INTEGER PRIMARY KEY, teks TEXT, aktif INTEGER DEFAULT 1)")
+cur.execute("CREATE TABLE IF NOT EXISTS tg_welcome_cfg (id INTEGER PRIMARY KEY, teks TEXT, aktif INTEGER DEFAULT 1)")
 conn.commit()
 
 INITIAL_LINKS = [
@@ -78,6 +81,22 @@ biar ga ketinggalan update terbaru.
 
 Terima kasih sudah bergabung,
 enjoy di grup ini! 🙏"""
+
+TG_WELCOME_DEFAULT = """👋 Welcome, {user}!
+
+Thank you for joining the Excellent Area community.
+
+Here you can get the latest updates every day, complete and fastest.
+
+Please bookmark our official website so you never miss an update:
+🌐 https://excellentarea.vercel.app
+
+Don't forget to join our channel for the latest info:
+📢 @excellentareainpo
+
+If you have any questions or need help, feel free to contact our admin.
+
+Thank you for joining, enjoy your stay! 🙏"""
 
 def is_admin(user_id):
     return user_id == ADMIN_ID
@@ -154,20 +173,31 @@ async def is_joined(user_id, context):
         return True
     try:
         member = await context.bot.get_chat_member(chat_id=CHANNEL, user_id=user_id)
-        return member.status in ["member", "administrator", "creator"]
+        if member.status not in ["member", "administrator", "creator"]:
+            return False
     except Exception as e:
-        print(f"Gagal memeriksa status keanggotaan: {e}")
+        print(f"Gagal cek channel: {e}")
         return False
+    if GROUP_ID:
+        try:
+            member2 = await context.bot.get_chat_member(chat_id=int(GROUP_ID), user_id=user_id)
+            if member2.status not in ["member", "administrator", "creator"]:
+                return False
+        except Exception as e:
+            print(f"Gagal cek grup: {e}")
+            return False
+    return True
 
 async def force_join(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if await is_joined(update.effective_user.id, context):
         return True
     kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ Bergabung ke Channel", url="https://t.me/excellentareainpo")],
+        [InlineKeyboardButton("✅ Join Channel", url="https://t.me/excellentareainpo")],
+        [InlineKeyboardButton("✅ Join Grup", url=GROUP_LINK)],
         [InlineKeyboardButton("⭐ Beli Premium - 1 Stars", callback_data="buy_premium")],
         [InlineKeyboardButton("💬 Chat Owner", url=OWNER_URL)]
     ])
-    msg_text = "Anda harus bergabung ke channel atau beli Premium terlebih dahulu untuk menggunakan bot ini.\n\nPremium hanya 1 Stars, sekali bayar langsung bisa akses tanpa join channel."
+    msg_text = "Anda harus bergabung ke channel & grup atau beli Premium terlebih dahulu untuk menggunakan bot ini.\n\nPremium hanya 1 Stars, sekali bayar langsung bisa akses tanpa join channel & grup."
     if update.callback_query:
         await update.callback_query.answer("Anda belum bergabung / belum premium.", show_alert=True)
         m = await update.callback_query.message.reply_text(msg_text, reply_markup=kb)
@@ -752,6 +782,63 @@ async def delpromote_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     m = await update.message.reply_text("✅ Auto Promote dihapus.")
     schedule_delete(m, 60)
 
+def get_tg_welcome():
+    cur.execute("SELECT teks, aktif FROM tg_welcome_cfg WHERE id=1")
+    row = cur.fetchone()
+    if row and row[1]:
+        return row[0]
+    return TG_WELCOME_DEFAULT if not row else None
+
+async def welcome_new_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or not update.message.new_chat_members:
+        return
+    teks_template = get_tg_welcome()
+    if not teks_template:
+        return
+    for member in update.message.new_chat_members:
+        if member.is_bot:
+            continue
+        user_mention = f"@{member.username}" if member.username else member.first_name
+        teks = teks_template.replace("{user}", user_mention)
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("✅ Join Channel", url="https://t.me/excellentareainpo")],
+            [InlineKeyboardButton("🌐 Kunjungi Website", url=WEBSITE)]
+        ])
+        try:
+            await update.message.reply_text(teks, reply_markup=kb)
+        except Exception as e:
+            print(f"Gagal welcome member baru: {e}")
+
+async def settgwelcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    track_user(update.effective_user)
+    schedule_delete(update.message, 3)
+    if not is_admin(update.effective_user.id):
+        m = await update.message.reply_text("❌ Khusus Owner!")
+        schedule_delete(m)
+        return
+    full = update.message.text
+    if len(full.split(" ", 1)) < 2:
+        m = await update.message.reply_text("Format: /settgwelcome <teks>\nPake {user} buat nyebut nama member.\nContoh: /settgwelcome Halo {user} selamat datang!")
+        schedule_delete(m)
+        return
+    teks = full.split(" ", 1)[1].strip()
+    cur.execute("INSERT INTO tg_welcome_cfg (id, teks, aktif) VALUES (1, ?, 1) ON CONFLICT(id) DO UPDATE SET teks=excluded.teks, aktif=1", (teks,))
+    conn.commit()
+    m = await update.message.reply_text(f"✅ Auto Sapa Telegram berhasil diset!\n\n{teks}")
+    schedule_delete(m, 60)
+
+async def deltgwelcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    track_user(update.effective_user)
+    schedule_delete(update.message, 3)
+    if not is_admin(update.effective_user.id):
+        m = await update.message.reply_text("❌ Khusus Owner!")
+        schedule_delete(m)
+        return
+    cur.execute("UPDATE tg_welcome_cfg SET aktif=0 WHERE id=1")
+    conn.commit()
+    m = await update.message.reply_text("✅ Auto Sapa Telegram dimatikan.")
+    schedule_delete(m, 60)
+
 async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     track_user(update.effective_user)
     if update.effective_user.id in WAITING_JADIBOTWA:
@@ -792,7 +879,7 @@ async def handle_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             m = await update.message.reply_text("Premium hanya 1 Stars ⭐\n\nSekali bayar, selamanya premium, nggak perlu join channel.", reply_markup=kb)
             schedule_delete(m)
     elif text == "❓ Bantuan":
-        m = await update.message.reply_text("Bantuan:\n\n• 📂 Daftar Link - Melihat semua link\n• 🌐 Website - Membuka website\n• ⭐ Premium - Beli premium 1 Stars\n• /jadibotwa - Jadiin nomer WA jadi bot (khusus Premium)\n• /jpm <teks> - Broadcast WA ke semua grup (limit 5x/hari)\n• /jpm tag <teks> - Broadcast + tag member\n• /listgc - Liat daftar grup bot WA\n• /setwelcome <teks> - Set welcome grup WA\n• /setgoodbye <teks> - Set goodbye grup WA\n• /setpromote - Set auto promote saat join\n• /promote on/off - Nyalain/matiin auto promote\n• /delpromote - Hapus auto promote\n• /welcome - Liat welcome/goodbye/promote\n• /delwelcome - Hapus welcome/goodbye\n• /id - Cek ID kamu\n• /cekid - Cek ID kamu\n• /myinfo - Info kamu\n• /endorse - Harga endorse\n• /stats - Statistik (khusus owner)\n• /setad - Pasang iklan (khusus owner)\n• /broadcast - Kirim iklan ke semua user (khusus owner)")
+        m = await update.message.reply_text("Bantuan:\n\n• 📂 Daftar Link - Melihat semua link\n• 🌐 Website - Membuka website\n• ⭐ Premium - Beli premium 1 Stars\n• /jadibotwa - Jadiin nomer WA jadi bot (khusus Premium)\n• /jpm <teks> - Broadcast WA ke semua grup (limit 5x/hari)\n• /jpm tag <teks> - Broadcast + tag member\n• /listgc - Liat daftar grup bot WA\n• /setwelcome <teks> - Set welcome grup WA\n• /setgoodbye <teks> - Set goodbye grup WA\n• /setpromote - Set auto promote saat join\n• /promote on/off - Nyalain/matiin auto promote\n• /delpromote - Hapus auto promote\n• /welcome - Liat welcome/goodbye/promote\n• /delwelcome - Hapus welcome/goodbye\n• /settgwelcome <teks> - Set auto sapa member baru di grup Telegram (khusus owner)\n• /deltgwelcome - Matiin auto sapa Telegram\n• /id - Cek ID kamu\n• /cekid - Cek ID kamu\n• /myinfo - Info kamu\n• /endorse - Harga endorse\n• /stats - Statistik (khusus owner)\n• /setad - Pasang iklan (khusus owner)\n• /broadcast - Kirim iklan ke semua user (khusus owner)")
         schedule_delete(m)
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -873,9 +960,12 @@ def main():
     app.add_handler(CommandHandler("setpromote", setpromote_cmd))
     app.add_handler(CommandHandler("promote", promote_cmd))
     app.add_handler(CommandHandler("delpromote", delpromote_cmd))
+    app.add_handler(CommandHandler("settgwelcome", settgwelcome_cmd))
+    app.add_handler(CommandHandler("deltgwelcome", deltgwelcome_cmd))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_handler(PreCheckoutQueryHandler(precheckout_callback))
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, successful_payment))
+    app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, welcome_new_member))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_button))
     print("Bot berjalan...")
     app.run_polling()
